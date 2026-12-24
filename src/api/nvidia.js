@@ -17,10 +17,14 @@
  * single place.
  */
 
-import { gatewayBase, gatewayHeaders } from '../lib/gateway'
+import { gatewayBase, gatewayHeaders, isExploreKey } from '../lib/gateway'
+import { embedOnDevice } from '../lib/localEmbed'
 
 /** Storage key for the running count of requests made from this browser. */
 const API_CALL_COUNTER_KEY = 'milkyway_api_calls'
+
+/** Window event the app listens to so it can offer a key when one is needed. */
+export const NEED_KEY_EVENT = 'milkyway_need_key'
 
 /** Window event the sidebar listens to so the request counter stays live. */
 export const API_CALL_EVENT = 'milkyway_api_call'
@@ -78,6 +82,16 @@ export const isAbortError = (err) =>
  * @returns {Promise<Response>}
  */
 async function post(path, apiKey, body, errorPrefix, signal) {
+  // With no key there is nothing to authorise a model run, so say so before a
+  // request is made rather than relaying the gateway's 401. The app listens
+  // for the event and offers the ways to connect one.
+  if (isExploreKey(apiKey)) {
+    window.dispatchEvent(new Event(NEED_KEY_EVENT))
+    const err = new Error(`${errorPrefix} (running a model needs an NVIDIA key)`)
+    err.status = 401
+    err.needsKey = true
+    throw err
+  }
   trackApiCall()
   const res = await fetch(`${gatewayBase(apiKey)}${path}`, {
     method: 'POST',
@@ -297,6 +311,9 @@ export async function* streamReasoning(apiKey, {
  * @returns {Promise<number[][]>} One vector per input, in input order.
  */
 export async function embedText(apiKey, { model, input, inputType = 'query', signal }) {
+  // Keyless visitors get a small embedding model that runs in their browser,
+  // so the semantic map is real for them too.
+  if (isExploreKey(apiKey)) return embedOnDevice(input, { inputType, signal })
   const res = await post(
     '/embeddings',
     apiKey,

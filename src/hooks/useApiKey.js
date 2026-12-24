@@ -5,7 +5,7 @@
  */
 
 import { useCallback, useState } from 'react'
-import { TRIAL_KEY, isTrialKey } from '../lib/gateway'
+import { EXPLORE_KEY, TRIAL_KEY, isExploreKey, isTrialKey } from '../lib/gateway'
 
 const STORAGE_KEY = 'nim_api_key'
 
@@ -23,11 +23,12 @@ function readInitialKey() {
   const envKey = import.meta.env.VITE_NVIDIA_API_KEY
   if (envKey) return { key: envKey, fromEnv: true }
 
+  // No key is a normal way in, not a wall: the catalog is public, so the map
+  // opens straight away and a key is asked for only when a model has to run.
   try {
-    return { key: localStorage.getItem(STORAGE_KEY) || '', fromEnv: false }
+    return { key: localStorage.getItem(STORAGE_KEY) || EXPLORE_KEY, fromEnv: false }
   } catch {
-    // Storage blocked (private mode, embedded frame) — fall back to the modal.
-    return { key: '', fromEnv: false }
+    return { key: EXPLORE_KEY, fromEnv: false }
   }
 }
 
@@ -39,10 +40,11 @@ function readInitialKey() {
  *   isReady: boolean,
  *   isFromEnv: boolean,
  *   isTrial: boolean,
+ *   isExplore: boolean,
  *   saveKey: (key: string) => void,
  *   startTrial: () => void,
  *   clearKey: () => void
- * }} Key state and controls. `isReady` gates the rest of the app.
+ * }} Key state and controls. `isExplore` means no key is connected.
  */
 export function useApiKey() {
   const [{ key, fromEnv }, setKeyState] = useState(readInitialKey)
@@ -68,7 +70,7 @@ export function useApiKey() {
     } catch {
       // Nothing stored to remove.
     }
-    setKeyState({ key: '', fromEnv: false })
+    setKeyState({ key: EXPLORE_KEY, fromEnv: false })
   }, [])
 
   return {
@@ -76,6 +78,7 @@ export function useApiKey() {
     isReady: Boolean(key),
     isFromEnv: fromEnv,
     isTrial: isTrialKey(key),
+    isExplore: isExploreKey(key),
     saveKey,
     startTrial,
     clearKey,

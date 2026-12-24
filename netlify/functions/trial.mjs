@@ -94,8 +94,8 @@ function rateLimit(ip) {
 
 /**
  * Strips the mount prefix so the remainder can be matched against the
- * allowlist. The function answers on `/api/trial/*` via a redirect, and on its
- * own `/.netlify/functions/trial` path directly.
+ * allowlist. The function answers on `/api/trial/*` and `/milkyway/api/trial/*`
+ * via redirects, and on its own `/.netlify/functions/trial` path directly.
  * @param {string} rawUrl - Full request URL.
  * @returns {{path: string, search: string}} Gateway path and query string.
  */
@@ -103,6 +103,7 @@ function gatewayPath(rawUrl) {
   const url = new URL(rawUrl)
   const path = url.pathname
     .replace(/^\/\.netlify\/functions\/trial/, '')
+    .replace(/^\/milkyway\/api\/trial/, '')
     .replace(/^\/api\/trial/, '')
   return { path: path || '/', search: url.search }
 }
@@ -158,6 +159,14 @@ function bound(path, body) {
 
 export default async (req) => {
   const key = process.env.NVIDIA_TRIAL_API_KEY
+
+  // Lets the app ask whether the trial is on before offering it, without a
+  // failing request in the visitor's console. Says nothing about the key.
+  if (req.method === 'GET' && gatewayPath(req.url).path === '/status') {
+    return new Response(JSON.stringify({ trial: Boolean(key) }), {
+      headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+    })
+  }
 
   if (!key) {
     return problem(503, 'This deployment has no trial key configured. Connect your own NVIDIA key to continue.')

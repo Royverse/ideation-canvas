@@ -44,7 +44,7 @@ function useApiCallCount() {
   return count
 }
 
-export function Sidebar({ currentView, setView, mobileOpen, setMobileOpen, isTrial, onSignOut }) {
+export function Sidebar({ currentView, setView, mobileOpen, setMobileOpen, isTrial, isExplore, onConnect, onSignOut }) {
   const apiCalls = useApiCallCount()
   const { summary, sweep } = useHealth()
 
@@ -64,7 +64,7 @@ export function Sidebar({ currentView, setView, mobileOpen, setMobileOpen, isTri
           </svg>
           milkyway.ai
         </span>
-        <span className="sidebar-sub">{isTrial ? 'NVIDIA NIM · trial' : 'NVIDIA NIM'}</span>
+        <span className="sidebar-sub">{isTrial ? 'NVIDIA NIM · trial' : isExplore ? 'NVIDIA NIM · no key' : 'NVIDIA NIM'}</span>
       </div>
 
       <div style={{ flex: 1 }}>
@@ -80,7 +80,7 @@ export function Sidebar({ currentView, setView, mobileOpen, setMobileOpen, isTri
             {/* The count belongs on this item specifically: it is the answer
                 the status view exists to give, so showing it here often makes
                 opening the view unnecessary. */}
-            {view.id === 'health' && summary.total > 0 && (
+            {view.id === 'health' && summary.total > 0 && !isExplore && (
               <span className="nav-badge">
                 {sweep.running ? `${sweep.done}/${sweep.total}` : `${summary.usable}/${summary.total}`}
               </span>
@@ -119,6 +119,16 @@ export function Sidebar({ currentView, setView, mobileOpen, setMobileOpen, isTri
             <span className="sidebar-status-label">Requests this session</span>
             <span className="sidebar-status-value">{apiCalls}</span>
           </div>
+          {isExplore && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => { onConnect?.(); setMobileOpen?.(false) }}
+              style={{ padding: '5px 10px', fontSize: '9px' }}
+            >
+              Connect a key
+            </button>
+          )}
           {onSignOut && (
             <button
               type="button"

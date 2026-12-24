@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Sidebar } from './components/Sidebar'
 import { StatusBar } from './components/StatusBar'
 import { ApiKeyModal } from './components/ApiKeyModal'
@@ -14,6 +14,7 @@ import { HealthProvider } from './components/health/HealthContext'
 import { useApiKey } from './hooks/useApiKey'
 import { useModels } from './hooks/useModels'
 import { explainError } from './lib/errors'
+import { NEED_KEY_EVENT } from './api/nvidia'
 
 /** Workspaces, keyed by the id the sidebar and constellation navigate with. */
 const VIEWS = {
@@ -66,7 +67,7 @@ function StoryView() {
       {/* Header */}
       <div>
         <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '9px', fontWeight: 600, letterSpacing: '0.16em', color: 'var(--text-dim)', marginBottom: '20px' }}>
-          ✦ OUR STORY
+          ✦ ABOUT
         </div>
         <div className="grad-rule" />
       </div>
@@ -77,24 +78,24 @@ function StoryView() {
           milkyway.ai
         </h1>
         <p style={{ fontSize: '14px', color: 'var(--text-secondary)', lineHeight: 1.6, maxWidth: '680px' }}>
-          An immersive, deep-space developer galaxy designed to showcase what is possible when high-performance, containerized AI models are mapped as unified constellations.
+          A map of the models NVIDIA hosts, with a workspace for each kind: chat, code, reasoning, embeddings and vision.
         </p>
       </div>
 
       {/* The Story & Inspiration */}
       <div className="glass-card" style={{ padding: '24px 28px' }}>
         <div className="story-title" style={{ marginBottom: '14px' }}>
-          The Cosmic Vision
+          Why it exists
         </div>
         <div className="story-text">
           <p>
-            The journey of <strong>milkyway.ai</strong> began with a simple question: <em>How can we visualize the expanding universe of state-of-the-art AI models as a single cohesive constellation?</em>
+            NVIDIA&apos;s catalog is a long list of names. This app reads it live and lays it out by what each model does and how big it is, so you can see the shape of it at a glance.
           </p>
           <p>
-            When NVIDIA introduced Inference Microservices (NIMs), they did not just build high-performance containers—they mapped the stellar pathways of a unified API model gateway. NIMs package industry-standard models—like Llama, DeepSeek, and Nemotron—into self-contained engines using TensorRT and Triton. By standardizing on OpenAI-compatible schemas, they allow us to navigate between models with the ease of shifting coordinates in the night sky.
+            NIM is OpenAI-compatible, so one client talks to all of it. Each workspace is built for one kind of model: a chat for chat models, a split view for reasoning models that think before they answer, a semantic map for embedding models.
           </p>
           <p>
-            We built this workspace as an immersive deep-space dashboard where text generation, reasoning, embeddings, and vision processing can be explored side-by-side in real time. It is a portal to query, benchmark, and prototype across the model galaxy.
+            Without a key you can browse the map and run the embedding search, which then uses a small model in your browser. The rest calls NVIDIA and needs a key, which is free.
           </p>
         </div>
       </div>
@@ -126,7 +127,7 @@ function StoryView() {
             {/* Client Browser Node */}
             <rect x="10" y="35" width="140" height="80" rx="8" fill="rgba(12, 12, 34, 0.8)" stroke="var(--border-active)" strokeWidth="1.5" />
             <text x="80" y="70" fill="#ffffff" fontSize="11" fontFamily="'JetBrains Mono', monospace" fontWeight="600" textAnchor="middle">USER BROWSER</text>
-            <text x="80" y="90" fill="var(--text-secondary)" fontSize="9" fontFamily="'Inter', sans-serif" textAnchor="middle">React & Tailwind UI</text>
+            <text x="80" y="90" fill="var(--text-secondary)" fontSize="9" fontFamily="'Inter', sans-serif" textAnchor="middle">React UI</text>
 
             {/* Flow Line 1 (Browser to Netlify Proxy) */}
             <path d="M 150 75 L 250 75" stroke="var(--nebula-glow)" strokeWidth="1.5" className="flow-line" />
@@ -172,9 +173,7 @@ function StoryView() {
               <li><strong>TensorRT-LLM:</strong> Highly optimized compiler for CUDA-driven model compilation, maximizing token generation speeds.</li>
               <li><strong>Triton Inference Server:</strong> Handles multi-model orchestration, dynamic batching, and concurrent request streaming.</li>
             </ul>
-            <p>
-              This architecture ensures that even complex reasoning models run efficiently, yielding sub-millisecond time-to-first-token.
-            </p>
+
           </div>
         </div>
 
@@ -185,14 +184,14 @@ function StoryView() {
           </div>
           <div className="story-text" style={{ fontSize: '13px' }}>
             <p>
-              Ready to take the next step? You can host these exact models on your own local workstation or Virtual Private Server (VPS) with ease:
+              The same models can run on your own machine or server:
             </p>
             <ul style={{ paddingLeft: '16px', display: 'flex', flexDirection: 'column', gap: '6px', margin: '8px 0' }}>
               <li><strong>Docker Deployments:</strong> Pull official NIM containers directly onto GPU cloud providers like RunPod, Lambda Labs, or DigitalOcean.</li>
               <li><strong>vLLM & Ollama:</strong> For personal setups, use lightweight, open-source model runners that mimic the exact same OpenAI-compatible API endpoints.</li>
             </ul>
             <p>
-              Simply point your client applications to your VPS base URL to experience private, unlimited, and unmetered intelligence.
+              Point the proxy at your own server's base URL and the same app works against it.
             </p>
           </div>
         </div>
@@ -236,14 +235,46 @@ function StoryView() {
   )
 }
 
+/** Workspaces that only work by running a hosted model. */
+const NEEDS_KEY = new Set(['arena', 'code', 'reasoning', 'vision', 'health'])
+
+/** A quiet line above a workspace that cannot run without a key. */
+function KeylessNote({ onConnect }) {
+  return (
+    <div className="keyless-note" role="note">
+      <span className="keyless-note-dot" aria-hidden="true" />
+      <span>
+        No key connected. This workspace calls NVIDIA&apos;s hosted models, so it
+        needs one. The model map and embedding search work without.
+      </span>
+      <button type="button" className="btn btn-primary keyless-note-btn" onClick={onConnect}>
+        Connect a key
+      </button>
+    </div>
+  )
+}
+
 function App() {
-  const { apiKey, isReady, isFromEnv, isTrial, saveKey, clearKey } = useApiKey()
-  const { models, isLoading, error } = useModels(apiKey, isReady)
+  const { apiKey, isReady, isFromEnv, isTrial, isExplore, saveKey, clearKey } = useApiKey()
+  const { models, isLoading, error, errorStatus, snapshotDate } = useModels(apiKey, isReady)
   const [currentView, setView] = useState('constellation')
   const [selectedModelId, setSelectedModelId] = useState(null)
   const [mobileOpen, setMobileOpen] = useState(false)
+  // null when closed; otherwise why the connect dialog opened.
+  const [connect, setConnect] = useState(null)
 
-  if (!isReady) return <ApiKeyModal onKeyValid={saveKey} />
+  // Any attempt to run a model without a key opens the dialog, once.
+  useEffect(() => {
+    const open = () => setConnect((current) => current ?? 'run')
+    window.addEventListener(NEED_KEY_EVENT, open)
+    return () => window.removeEventListener(NEED_KEY_EVENT, open)
+  }, [])
+
+  // A trial chosen on an earlier visit, on a deployment that has since
+  // switched it off, falls back to browsing rather than an error.
+  useEffect(() => {
+    if (isTrial && errorStatus === 503) clearKey()
+  }, [isTrial, errorStatus, clearKey])
 
   const Workspace = VIEWS[currentView]
 
@@ -280,11 +311,13 @@ function App() {
         mobileOpen={mobileOpen}
         setMobileOpen={setMobileOpen}
         isTrial={isTrial}
-        onSignOut={isFromEnv ? null : clearKey}
+        isExplore={isExplore}
+        onConnect={() => setConnect('manual')}
+        onSignOut={isFromEnv || isExplore ? null : clearKey}
       />
 
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', position: 'relative', overflow: 'hidden' }}>
-        <StatusBar models={models} isTrial={isTrial} />
+        <StatusBar models={models} isTrial={isTrial} isExplore={isExplore} snapshotDate={snapshotDate} />
 
         {isLoading && (
           <div className="app-loading" role="status">
@@ -293,7 +326,7 @@ function App() {
           </div>
         )}
 
-        {error && !isLoading && (
+        {error && !isLoading && !isExplore && (
           <div className="error-box" style={{ margin: '16px', flexShrink: 0 }} role="alert">
             <span aria-hidden="true" style={{ fontSize: '14px', marginTop: '1px' }}>◈</span>
             <div>
@@ -302,6 +335,8 @@ function App() {
             </div>
           </div>
         )}
+
+        {isExplore && NEEDS_KEY.has(currentView) && <KeylessNote onConnect={() => setConnect('run')} />}
 
         <main id="workspace" style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
           {currentView === 'story' ? <StoryView /> : Workspace && (
@@ -315,6 +350,14 @@ function App() {
           )}
         </main>
       </div>
+
+      {connect && (
+        <ApiKeyModal
+          reason={connect}
+          onClose={() => setConnect(null)}
+          onKeyValid={(key) => { saveKey(key); setConnect(null) }}
+        />
+      )}
     </HealthProvider>
   )
 }

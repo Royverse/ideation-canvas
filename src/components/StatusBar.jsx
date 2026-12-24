@@ -5,7 +5,7 @@
 
 import { Fragment, useMemo } from 'react'
 
-export function StatusBar({ models, isTrial }) {
+export function StatusBar({ models, isTrial, isExplore, snapshotDate }) {
   const stats = useMemo(() => {
     const providers = new Set(models.map((m) => m.providerName))
     const categories = new Set(models.map((m) => m.category))
@@ -21,8 +21,10 @@ export function StatusBar({ models, isTrial }) {
       <div className="status-bar-rule" aria-hidden="true" />
 
       <span className="status-bar-mark">
-        <span className="status-dot status-dot-active" aria-hidden="true" />
-        NIM connected
+        <span className={`status-dot ${isExplore ? 'status-dot-pending' : 'status-dot-active'}`} aria-hidden="true" />
+        {isExplore
+          ? (snapshotDate ? `Catalog as of ${snapshotDate} · no key` : 'Live catalog · no key')
+          : 'NIM connected'}
       </span>
 
       {/* Worth saying plainly: on the trial, answers are capped and the quota

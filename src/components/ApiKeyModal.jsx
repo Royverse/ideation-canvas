@@ -1,15 +1,15 @@
 /**
  * @file ApiKeyModal.jsx
- * @description The first screen. Two ways in: the shared trial key, which needs
- * nothing from the visitor, or their own NVIDIA key.
+ * @description The dialog for connecting a key. It is not a gate: the map and
+ * the embedding map work without one, so this opens only when someone asks to
+ * run a model, or chooses to connect.
  *
- * The trial leads because it is the only path that costs a first-time visitor
- * nothing — the source link sits beside the key field for the same reason,
- * since "what is this?" and "can I see the code?" are the two questions this
- * screen actually has to answer.
+ * Two ways in: the shared trial key, offered only when this deployment has one
+ * switched on (checked when the dialog opens, so nobody is offered a button
+ * that can only fail), or the visitor's own NVIDIA key.
  */
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { fetchModels } from '../api/nvidia'
 import { TRIAL_KEY } from '../lib/gateway'
 import { explainError } from '../lib/errors'
@@ -18,10 +18,32 @@ const KEY_PREFIX = 'nvapi-'
 
 const REPO_URL = 'https://github.com/Royverse/ideation-canvas'
 
-export function ApiKeyModal({ onKeyValid }) {
+export function ApiKeyModal({ onKeyValid, onClose, reason }) {
   const [key, setKey] = useState('')
   const [status, setStatus] = useState('idle') // idle | checking | trial | error
   const [message, setMessage] = useState('')
+  // null while checking, then whether the shared trial key is switched on.
+  const [trialOn, setTrialOn] = useState(null)
+  const inputRef = useRef(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch('/api/trial/status', { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : { trial: false }))
+      .then((body) => setTrialOn(body?.trial === true))
+      .catch(() => { if (!controller.signal.aborted) setTrialOn(false) })
+    return () => controller.abort()
+  }, [])
+
+  useEffect(() => {
+    if (trialOn === false) inputRef.current?.focus()
+  }, [trialOn])
+
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose?.() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
 
   const busy = status === 'checking' || status === 'trial'
 
@@ -69,15 +91,32 @@ export function ApiKeyModal({ onKeyValid }) {
   }
 
   return (
-    <div className="key-gate">
-      <form className="glass-card key-card" onSubmit={handleSubmit}>
-        <div className="key-card-mark">milkyway.ai</div>
-        <h1 className="key-card-title">Connect to the NIM galaxy</h1>
+    <div className="key-gate" onClick={(e) => { if (e.target === e.currentTarget) onClose?.() }}>
+      <form
+        className="glass-card key-card"
+        onSubmit={handleSubmit}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="key-card-title"
+      >
+        <div className="key-card-head">
+          <div className="key-card-mark">milkyway.ai</div>
+          {onClose && (
+            <button type="button" className="msg-copy" onClick={onClose} aria-label="Close">
+              Close
+            </button>
+          )}
+        </div>
+        <h1 className="key-card-title" id="key-card-title">
+          {reason === 'run' ? 'This part runs a model' : 'Connect an NVIDIA key'}
+        </h1>
         <p className="key-card-lede">
-          Every model in this app runs on NVIDIA NIM. Take it for a spin on our
-          key, or connect your own to see the whole catalog your account reaches.
+          The map and the embedding search work without one. Chat, code,
+          reasoning and vision call NVIDIA&apos;s hosted models, which need a key.
+          Keys are free at build.nvidia.com, stay in this browser, and go only to NVIDIA.
         </p>
 
+        {trialOn && (
         <div className="key-trial">
           <button
             type="button"
@@ -95,14 +134,18 @@ export function ApiKeyModal({ onKeyValid }) {
             rate limited and answers are capped — bring your own key for the full run.
           </p>
         </div>
+        )}
 
-        <div className="key-card-divider">
-          <span>or connect your own key</span>
-        </div>
+        {trialOn && (
+          <div className="key-card-divider">
+            <span>or connect your own key</span>
+          </div>
+        )}
 
         <div>
           <label className="field-label" htmlFor="api-key">API key</label>
           <input
+            ref={inputRef}
             id="api-key"
             type="password"
             className="field-input"
@@ -151,15 +194,6 @@ export function ApiKeyModal({ onKeyValid }) {
           {status === 'checking' ? 'Checking the key…' : 'Connect my key'}
         </button>
 
-        <div className="key-card-footnote">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-          </svg>
-          <span>
-            Your key stays in this browser and is sent only to NVIDIA. The trial
-            key stays on the server and never reaches the page.
-          </span>
-        </div>
       </form>
     </div>
   )

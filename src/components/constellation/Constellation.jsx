@@ -1,36 +1,69 @@
 /**
  * @file Constellation.jsx
- * @description The landing map. Every model the account can reach is a star,
- * clustered into nebulae by what it does. Pan, zoom, and fly into one to open
- * the workspace that model belongs to.
+ * @description The landing map. Every model in NVIDIA's catalog is a star,
+ * grouped by what it does and sized by how many parameters it has. Pan, zoom,
+ * search, drag stars where you want them, and open one in its workspace.
  *
- * This is the app's signature view, so it carries the motion budget: parallax
- * starfield, drifting clusters, energy travelling between related models. Every
+ * What the picture encodes is real, read from the catalog:
+ *   - colour and group: the workspace the model belongs to;
+ *   - size: total parameters, on a log scale, where the name publishes them;
+ *   - a bright core inside a larger halo: a mixture of experts, with the core
+ *     sized by the parameters active for each token;
+ *   - a hollow ring: the publisher does not give a size;
+ *   - lines on hover: other models from the same lab.
+ *
+ * The map lives in a fixed world that the camera fits to the screen: a wide
+ * one for landscape screens and a tall one for phones held upright, each with
+ * its own arrangement of the groups.
+ *
+ * This is the app's signature view, so it carries the motion budget. Every
  * other screen stays deliberately still.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { usePrefersReducedMotion, useMediaQuery } from '../../hooks/useMediaQuery'
 import { CATEGORY_COLORS } from '../../theme'
+import { isExploreKey } from '../../lib/gateway'
 
-/** Cluster centres as a fraction of the canvas, plus the workspace each opens. */
-const CLUSTERS = {
-  chat: { name: 'Chat', x: 0.28, y: 0.38, view: 'arena', workspace: 'Chat arena' },
-  reasoning: { name: 'Reasoning', x: 0.55, y: 0.22, view: 'reasoning', workspace: 'Reasoning' },
-  code: { name: 'Code', x: 0.75, y: 0.28, view: 'code', workspace: 'Code lab' },
-  vision: { name: 'Vision', x: 0.22, y: 0.70, view: 'vision', workspace: 'Vision lab' },
-  embedding: { name: 'Embedding', x: 0.72, y: 0.65, view: 'embeddings', workspace: 'Embedding search' },
-  specialist: { name: 'Specialist', x: 0.44, y: 0.80, view: 'health', workspace: 'Model status' },
-  other: { name: 'Other', x: 0.50, y: 0.55, view: 'arena', workspace: 'Chat arena' },
+/** The current world. One map is on screen at a time, so one is shared. */
+const world = { w: 1000, h: 700, portrait: false }
+
+/** Where each group gathers in the tall world. */
+const PORTRAIT_HOMES = {
+  chat: { x: 210, y: 250 },
+  reasoning: { x: 450, y: 170 },
+  code: { x: 470, y: 420 },
+  vision: { x: 200, y: 560 },
+  embedding: { x: 420, y: 660 },
+  specialist: { x: 300, y: 860 },
+  other: { x: 310, y: 420 },
 }
 
-const ZOOM_MIN = 0.35
-const ZOOM_MAX = 4.5
+/** A group's gathering point in the current world. */
+const homeOf = (key) => (world.portrait ? PORTRAIT_HOMES[key] : CLUSTERS[key])
+
+const pinsKey = () => `${PINS_KEY}_${world.portrait ? 'tall' : 'wide'}`
+
+/** Where each group gathers in the world, plus the workspace it opens. */
+const CLUSTERS = {
+  chat: { name: 'Chat', x: 300, y: 260, view: 'arena', workspace: 'Chat arena' },
+  reasoning: { name: 'Reasoning', x: 580, y: 170, view: 'reasoning', workspace: 'Reasoning' },
+  code: { name: 'Code', x: 800, y: 260, view: 'code', workspace: 'Code lab' },
+  vision: { name: 'Vision', x: 250, y: 500, view: 'vision', workspace: 'Vision lab' },
+  embedding: { name: 'Embedding', x: 760, y: 470, view: 'embeddings', workspace: 'Embedding search' },
+  specialist: { name: 'Specialist', x: 500, y: 530, view: 'health', workspace: 'Model status' },
+  other: { name: 'Other', x: 500, y: 360, view: 'arena', workspace: 'Chat arena' },
+}
+
+const ZOOM_MIN = 0.3
+const ZOOM_MAX = 5
 const ZOOM_STEP = 1.15
 
 /** How long the fly-in runs before the workspace opens, in ms. */
 const WARP_MS = 700
 const FADE_MS = 450
+
+const PINS_KEY = 'milkyway_map_pins'
 
 /**
  * Deterministic pseudo-random in [0, 1), so the map lays out identically on
@@ -43,6 +76,18 @@ function seeded(i) {
   return x - Math.floor(x)
 }
 
+/** Star radius in world units for a parameter count in billions. */
+const radiusFor = (billions) => 4 + 6 * Math.log10(1 + billions)
+
+/** "550B", "1.5B", "4B". */
+const formatB = (b) => `${b >= 10 ? Math.round(b) : +b.toFixed(1)}B`
+
+/** The model's own name, without the lab prefix. */
+const shortName = (id) => id.split('/').pop()
+
+/** Two-digit hex alpha for a 0–1 opacity. */
+const hex = (a) => Math.floor(Math.max(0, Math.min(1, a)) * 255).toString(16).padStart(2, '0')
+
 /**
  * A one-line description of what a model is for, shown on the inspector card.
  * @param {{id: string, category: string}} model - Decorated model record.
@@ -50,43 +95,177 @@ function seeded(i) {
  */
 function describeModel(model) {
   const id = model.id.toLowerCase()
-  if (id.includes('405b') || id.includes('671b')) return 'Frontier-scale model for hard reasoning and synthetic data.'
+  if (id.includes('guard') || id.includes('safety')) return 'Classifies text as safe or unsafe, or on or off topic, to guard other models.'
+  if (id.includes('pii')) return 'Finds personal information in text so it can be removed.'
+  if (id.includes('translate')) return 'Translates between languages.'
+  if (id.includes('detector')) return 'Tells whether a video was generated by a model.'
+  if (id.includes('decision') || id.includes('decider')) return 'Picks between options for a routing or agent step, through its own endpoint.'
   if (model.category === 'reasoning') return 'Works through a problem step by step before answering.'
-  if (model.category === 'vision') return 'Reads images: description, OCR, and visual question answering.'
+  if (model.category === 'vision') return 'Reads images as well as text.'
   if (model.category === 'embedding') return 'Turns text into vectors for semantic search and retrieval.'
   if (model.category === 'code') return 'Tuned for writing and explaining code.'
-  if (id.includes('nemotron')) return "NVIDIA's own tuning of a general-purpose assistant."
+  if (model.category === 'specialist') return 'A narrow model for one job, not a general assistant.'
   return 'General-purpose conversation and instruction following.'
 }
 
-export function Constellation({ models, setView, selectedModelId, setSelectedModelId }) {
+/**
+ * The size line on the inspector card.
+ * @param {{params?: {total: number|null, active: number|null}}} model
+ * @returns {string}
+ */
+function describeSize(model) {
+  const { total, active } = model.params ?? {}
+  if (total && active) return `${formatB(total)} parameters, ${formatB(active)} active per token (mixture of experts)`
+  if (total) return `${formatB(total)} parameters`
+  return 'Size not published in the name'
+}
+
+/**
+ * Does a model match the search box? An empty box matches everything.
+ * @param {{id: string, category: string}} model
+ * @param {string} q - Lower-cased query.
+ * @returns {boolean}
+ */
+function matches(model, q) {
+  if (!q) return true
+  return model.id.toLowerCase().includes(q)
+    || (CLUSTERS[model.category]?.name.toLowerCase() ?? '').startsWith(q)
+}
+
+/** Lets every hand-placed star go back to its group. */
+function unpinAll(nodes) {
+  for (const n of nodes) n.pinned = false
+}
+
+/** Reads stars the visitor has placed by hand. */
+function readPins() {
+  try {
+    return JSON.parse(localStorage.getItem(pinsKey()) || '{}')
+  } catch {
+    return {}
+  }
+}
+
+function writePins(nodes) {
+  const pins = {}
+  for (const n of nodes) if (n.pinned) pins[n.model.id] = [Math.round(n.x), Math.round(n.y)]
+  try {
+    localStorage.setItem(pinsKey(), JSON.stringify(pins))
+  } catch {
+    // Pins still hold for this visit.
+  }
+}
+
+/**
+ * A faint band of dust and stars across the sky, drawn once per size.
+ * @param {number} w - Width in CSS pixels.
+ * @param {number} h - Height in CSS pixels.
+ * @param {number} dpr - Device pixel ratio.
+ * @returns {HTMLCanvasElement}
+ */
+function paintBand(w, h, dpr) {
+  const c = document.createElement('canvas')
+  c.width = Math.max(1, Math.floor(w * dpr))
+  c.height = Math.max(1, Math.floor(h * dpr))
+  const g = c.getContext('2d')
+  g.scale(dpr, dpr)
+
+  // The band runs corner to corner; points scatter around its spine.
+  const angle = -0.42
+  const cos = Math.cos(angle)
+  const sin = Math.sin(angle)
+  const len = Math.hypot(w, h)
+  const span = Math.min(w, h)
+  const at = (u, v) => [w / 2 + u * cos - v * sin, h / 2 + u * sin + v * cos]
+
+  // Soft glow along the spine: wide, faint discs.
+  for (let i = 0; i < 26; i++) {
+    const u = (seeded(i + 900) - 0.5) * len
+    const v = (seeded(i + 950) - 0.5) * span * 0.18
+    const [x, y] = at(u, v)
+    const r = 60 + seeded(i + 990) * 140
+    const grad = g.createRadialGradient(x, y, 0, x, y, r)
+    const warm = seeded(i + 1010) > 0.6
+    grad.addColorStop(0, warm ? 'rgba(255, 214, 170, 0.05)' : 'rgba(170, 190, 255, 0.065)')
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)')
+    g.fillStyle = grad
+    g.beginPath()
+    g.arc(x, y, r, 0, Math.PI * 2)
+    g.fill()
+  }
+
+  // Dust: many tiny points, dense at the spine and thinning out.
+  for (let i = 0; i < 1500; i++) {
+    const u = (seeded(i + 2000) - 0.5) * len
+    // A sum of uniforms is close to a bell curve across the band.
+    const v = ((seeded(i + 4000) + seeded(i + 6000) + seeded(i + 8000)) / 3 - 0.5) * span * 0.55
+    const [x, y] = at(u, v)
+    const a = 0.06 + seeded(i + 10000) * 0.3 * (1 - Math.min(1, Math.abs(v) / (span * 0.2)))
+    g.fillStyle = `rgba(225, 230, 255, ${Math.max(0.03, a)})`
+    const s = seeded(i + 12000) > 0.97 ? 1.4 : 0.8
+    g.fillRect(x, y, s, s)
+  }
+
+  // A darker dust lane down the middle, as real galactic bands have.
+  g.globalCompositeOperation = 'destination-out'
+  for (let i = 0; i < 18; i++) {
+    const u = (seeded(i + 14000) - 0.5) * len
+    const [x, y] = at(u, (seeded(i + 15000) - 0.5) * 18)
+    const r = 30 + seeded(i + 16000) * 50
+    const grad = g.createRadialGradient(x, y, 0, x, y, r)
+    grad.addColorStop(0, 'rgba(0, 0, 0, 0.35)')
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)')
+    g.fillStyle = grad
+    g.beginPath()
+    g.arc(x, y, r, 0, Math.PI * 2)
+    g.fill()
+  }
+  return c
+}
+
+export function Constellation({ apiKey, models, setView, selectedModelId, setSelectedModelId }) {
   const wrapperRef = useRef(null)
   const canvasRef = useRef(null)
 
   const starsRef = useRef([])
+  const bandRef = useRef(null)
   const nodesRef = useRef([])
   const particlesRef = useRef([])
   const sizeRef = useRef({ width: 0, height: 0 })
 
-  const cameraRef = useRef({ x: 0, y: 0, zoom: 0.8, targetX: 0, targetY: 0, targetZoom: 0.95 })
-  const dragRef = useRef({ active: false, pointerX: 0, pointerY: 0, cameraX: 0, cameraY: 0, moved: false })
+  const cameraRef = useRef({ x: 500, y: 350, zoom: 0.6, targetX: 500, targetY: 350, targetZoom: 0.8, fit: 0.8, started: false })
+  // What the pointer is doing: panning the map, or carrying a star.
+  const dragRef = useRef({ mode: null, pointerX: 0, pointerY: 0, cameraX: 0, cameraY: 0, moved: false, node: null })
+  const pointersRef = useRef(new Map())
+  const pinchRef = useRef(null)
   const hoveredRef = useRef(null)
+  const filterRef = useRef('')
   const warpingRef = useRef(false)
   const timersRef = useRef([])
-  // What was already selected when the gesture started. On touch there is no
+  // What was already inspected when the gesture started. On touch there is no
   // hover, so the first tap inspects and only a second tap opens.
   const hoverAtPressRef = useRef(null)
 
   const [hovered, setHovered] = useState(null)
-  const [zoom, setZoom] = useState(0.95)
+  const [zoom, setZoom] = useState(1)
   const [isPanning, setIsPanning] = useState(false)
   const [fadeOut, setFadeOut] = useState(false)
+  const [filter, setFilter] = useState('')
+  const [hasPins, setHasPins] = useState(() => Object.keys(readPins()).length > 0)
 
   const isMobile = useMediaQuery('(max-width: 767px)')
   const reducedMotion = usePrefersReducedMotion()
-  const [showHelp, setShowHelp] = useState(!isMobile)
+  const [showHelp, setShowHelp] = useState(false)
+  const keyless = isExploreKey(apiKey)
 
-  /** Converts a pointer event into world coordinates on the map. */
+  useEffect(() => { filterRef.current = filter.trim().toLowerCase() }, [filter])
+
+  const matchCount = useMemo(() => {
+    const q = filter.trim().toLowerCase()
+    return q ? models.filter((m) => matches(m, q)).length : models.length
+  }, [filter, models])
+
+  /** Converts a pointer position into world coordinates on the map. */
   const toWorld = useCallback((clientX, clientY) => {
     const rect = canvasRef.current?.getBoundingClientRect()
     if (!rect) return null
@@ -100,6 +279,38 @@ export function Constellation({ models, setView, selectedModelId, setSelectedMod
     }
   }, [])
 
+  /** The star under a world point, topmost first. */
+  const hitTest = useCallback((worldX, worldY, slop = 8) => {
+    const nodes = nodesRef.current
+    const zoomNow = cameraRef.current.zoom
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const node = nodes[i]
+      const hit = Math.max(node.r + slop / zoomNow, 14 / zoomNow)
+      if ((node.x - worldX) ** 2 + (node.y - worldY) ** 2 <= hit ** 2) return node
+    }
+    return null
+  }, [])
+
+  const inspect = useCallback((node, burst = true) => {
+    if (node?.model.id === hoveredRef.current?.model.id) return
+    hoveredRef.current = node
+    setHovered(node)
+    if (node && burst && !reducedMotion) {
+      for (let k = 0; k < 14; k++) {
+        particlesRef.current.push({
+          x: node.x,
+          y: node.y,
+          vx: (Math.random() - 0.5) * 2.2,
+          vy: (Math.random() - 0.5) * 2.2,
+          size: Math.random() * 1.6 + 0.6,
+          color: node.color,
+          alpha: 1,
+          decay: 0.025 + Math.random() * 0.03,
+        })
+      }
+    }
+  }, [reducedMotion])
+
   // ── Render loop ──────────────────────────────────────────────────────────
   useEffect(() => {
     if (!models || models.length === 0) return
@@ -108,10 +319,7 @@ export function Constellation({ models, setView, selectedModelId, setSelectedMod
     if (!canvas || !wrapper) return
     const ctx = canvas.getContext('2d')
 
-    /**
-     * Resizes the backing store to match the element and the device pixel
-     * ratio. Without this the map stretches the moment the window changes size.
-     */
+    /** Fits the world to the element and redraws the sky at the new size. */
     const resize = () => {
       const dpr = window.devicePixelRatio || 1
       const width = wrapper.offsetWidth
@@ -119,72 +327,130 @@ export function Constellation({ models, setView, selectedModelId, setSelectedMod
       canvas.width = Math.max(1, Math.floor(width * dpr))
       canvas.height = Math.max(1, Math.floor(height * dpr))
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-
-      const previous = sizeRef.current
       sizeRef.current = { width, height }
+      bandRef.current = paintBand(width, height, dpr)
 
-      // Keep every node at the same relative spot across a resize.
-      if (previous.width > 0 && previous.height > 0) {
-        const scaleX = width / previous.width
-        const scaleY = height / previous.height
+      const camera = cameraRef.current
+
+      // Upright phones get the tall world. Switching keeps each star's place
+      // relative to the world, and loads the stars placed by hand in that one.
+      const portrait = height > width * 1.15
+      if (portrait !== world.portrait || !camera.started) {
+        const from = { w: world.w, h: world.h }
+        world.portrait = portrait
+        world.w = portrait ? 620 : 1000
+        world.h = portrait ? 1000 : 700
+        const pins = readPins()
         for (const node of nodesRef.current) {
-          node.x *= scaleX
-          node.y *= scaleY
+          node.home = homeOf(node.clusterKey)
+          const pin = pins[node.model.id]
+          node.pinned = Boolean(pin)
+          node.x = pin ? pin[0] : (node.x * world.w) / from.w
+          node.y = pin ? pin[1] : (node.y * world.h) / from.h
         }
-        const camera = cameraRef.current
-        camera.x *= scaleX; camera.targetX *= scaleX
-        camera.y *= scaleY; camera.targetY *= scaleY
-      } else {
-        cameraRef.current.x = width / 2
-        cameraRef.current.y = height / 2
-        cameraRef.current.targetX = width / 2
-        cameraRef.current.targetY = height / 2
+        camera.x = camera.targetX = world.w / 2
+        camera.y = camera.targetY = world.h / 2
+        setHasPins(Object.keys(pins).length > 0)
       }
+
+      const fit = Math.min(width / (world.w + 40), height / (world.h + 40))
+      if (!camera.started) {
+        // Open slightly pulled back and ease in.
+        camera.zoom = fit * 0.82
+        camera.targetZoom = fit
+        camera.started = true
+      } else {
+        // Keep the visitor's zoom relative to the fit across a resize.
+        camera.targetZoom = fit * (camera.targetZoom / camera.fit)
+      }
+      camera.fit = fit
+      setZoom(camera.targetZoom / fit)
     }
     resize()
 
     const observer = new ResizeObserver(resize)
     observer.observe(wrapper)
 
-    const { width: W0, height: H0 } = sizeRef.current
-
     if (starsRef.current.length === 0) {
-      starsRef.current = Array.from({ length: 220 }, () => ({
-        x: Math.random(),
-        y: Math.random(),
-        size: Math.random() * 1.6 + 0.4,
-        alpha: 0.15 + Math.random() * 0.6,
-        depth: Math.random() * 0.75 + 0.15, // Parallax layer: nearer stars move more.
+      starsRef.current = Array.from({ length: 240 }, (_, i) => ({
+        x: seeded(i + 30000),
+        y: seeded(i + 31000),
+        size: seeded(i + 32000) * 1.4 + 0.4,
+        alpha: 0.12 + seeded(i + 33000) * 0.55,
+        depth: seeded(i + 34000) * 0.6 + 0.1, // Parallax layer: nearer stars move more.
+        twinkle: seeded(i + 35000) * Math.PI * 2,
       }))
     }
 
-    // Rebuild whenever the model list changes identity, so a refreshed registry
-    // is reflected rather than showing a stale sky.
+    const pins = readPins()
+
+    // Rebuild whenever the model list changes identity, keeping any star that
+    // already had a place so a refreshed catalog does not scatter the sky.
     nodesRef.current = models.map((model, index) => {
       const key = CLUSTERS[model.category] ? model.category : 'other'
       const cluster = CLUSTERS[key]
-      const angle = seeded(index) * Math.PI * 2
-      const spread = 35 + seeded(index + 100) * 80
       const existing = nodesRef.current.find((n) => n.model.id === model.id)
-
-      const radius = model.contextWindow === '128K' ? 9
-        : model.contextWindow === '32K' ? 7
-        : model.contextWindow === '16K' ? 6 : 5.5
+      const pin = pins[model.id]
+      const total = model.params?.total ?? null
+      const active = model.params?.active ?? null
+      const r = total ? radiusFor(total) : 5
+      // Stars are born near their group's centre and spread out under the
+      // layout forces, so the map assembles itself on load.
+      const angle = seeded(index) * Math.PI * 2
+      const birth = 6 + seeded(index + 100) * 14
 
       return {
         model,
         clusterKey: key,
         cluster,
         color: CATEGORY_COLORS[key],
-        x: existing?.x ?? cluster.x * W0 + Math.cos(angle) * spread,
-        y: existing?.y ?? cluster.y * H0 + Math.sin(angle) * spread,
-        vx: existing?.vx ?? (seeded(index + 200) - 0.5) * 0.18,
-        vy: existing?.vy ?? (seeded(index + 300) - 0.5) * 0.18,
-        radius,
+        home: homeOf(key),
+        x: existing?.x ?? pin?.[0] ?? homeOf(key).x + Math.cos(angle) * birth,
+        y: existing?.y ?? pin?.[1] ?? homeOf(key).y + Math.sin(angle) * birth,
+        vx: 0,
+        vy: 0,
+        r,
+        core: active ? radiusFor(active) : null,
+        sized: Boolean(total),
+        pinned: existing?.pinned ?? Boolean(pin),
         phase: seeded(index + 500) * Math.PI * 2,
-        trail: [],
+        dim: 1,
       }
     })
+
+    /** One tick of the layout: pull to the group, push neighbours apart. */
+    const step = () => {
+      const nodes = nodesRef.current
+      const carried = dragRef.current.mode === 'star' ? dragRef.current.node : null
+      for (let i = 0; i < nodes.length; i++) {
+        const a = nodes[i]
+        if (a.pinned || a === carried) continue
+        a.vx += (a.home.x - a.x) * 0.004
+        a.vy += (a.home.y - a.y) * 0.004
+        for (let j = 0; j < nodes.length; j++) {
+          if (i === j) continue
+          const b = nodes[j]
+          const dx = a.x - b.x
+          const dy = a.y - b.y
+          // Distance is measured squashed sideways, because each star carries
+          // a wide label under it: neighbours may sit close above and below,
+          // but side by side they need the label's width.
+          const d = Math.hypot(dx / 3.4, dy) || 0.01
+          const room = (a.r + b.r) * 0.8 + 30
+          if (d < room) {
+            const push = ((room - d) / room) * 0.8
+            a.vx += (dx / 3.4 / d) * push * 2.2
+            a.vy += (dy / d) * push
+          }
+        }
+        a.vx *= 0.84
+        a.vy *= 0.84
+        a.x += a.vx
+        a.y += a.vy
+      }
+    }
+    // With motion off, settle the layout before the first frame.
+    if (reducedMotion) for (let k = 0; k < 400; k++) step()
 
     let frame
     let t = 0
@@ -193,73 +459,91 @@ export function Constellation({ models, setView, selectedModelId, setSelectedMod
       const { width: W, height: H } = sizeRef.current
       const camera = cameraRef.current
       const nodes = nodesRef.current
-      const hoveredNode = hoveredRef.current
+      const inspected = hoveredRef.current
+      const q = filterRef.current
 
       ctx.clearRect(0, 0, W, H)
       if (!reducedMotion) t += 0.01
 
       // Ease the camera toward its target so pans and zooms feel weighted.
-      const ease = reducedMotion ? 1 : 0.08
+      const ease = reducedMotion ? 1 : 0.09
       camera.x += (camera.targetX - camera.x) * ease
       camera.y += (camera.targetY - camera.y) * ease
       camera.zoom += (camera.targetZoom - camera.zoom) * ease
 
-      // Starfield, drawn in screen space and offset by depth for parallax.
+      // The band and the field sit far behind the map, so they barely move.
+      const shiftX = (camera.x - world.w / 2) * camera.zoom
+      const shiftY = (camera.y - world.h / 2) * camera.zoom
+      if (bandRef.current) ctx.drawImage(bandRef.current, -shiftX * 0.04, -shiftY * 0.04, W, H)
       for (const star of starsRef.current) {
-        let sx = (star.x * W - camera.x * star.depth) % W
-        let sy = (star.y * H - camera.y * star.depth) % H
+        let sx = (star.x * W - shiftX * star.depth * 0.25) % W
+        let sy = (star.y * H - shiftY * star.depth * 0.25) % H
         if (sx < 0) sx += W
         if (sy < 0) sy += H
-        ctx.fillStyle = `rgba(255, 255, 255, ${star.alpha})`
+        const tw = reducedMotion ? 1 : 0.75 + 0.25 * Math.sin(t * 2 + star.twinkle)
+        ctx.fillStyle = `rgba(255, 255, 255, ${star.alpha * tw})`
         ctx.fillRect(sx, sy, star.size, star.size)
       }
+
+      if (!reducedMotion) step()
 
       ctx.save()
       ctx.translate(W / 2, H / 2)
       ctx.scale(camera.zoom, camera.zoom)
       ctx.translate(-camera.x, -camera.y)
+      const px = 1 / camera.zoom // One screen pixel, in world units.
 
-      // Nebulae: a soft wash sized by how many models live in each cluster.
-      for (const [key, cluster] of Object.entries(CLUSTERS)) {
-        const count = nodes.filter((n) => n.clusterKey === key).length
-        if (count === 0) continue
-        const cx = cluster.x * W
-        const cy = cluster.y * H
-        const radius = 90 + count * 9
-        const wash = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius)
-        wash.addColorStop(0, `${CATEGORY_COLORS[key]}18`)
-        wash.addColorStop(0.5, `${CATEGORY_COLORS[key]}04`)
+      // Fade stars that do not match the search.
+      for (const node of nodes) {
+        const want = matches(node.model, q) ? 1 : 0.12
+        node.dim += (want - node.dim) * (reducedMotion ? 1 : 0.12)
+      }
+
+      // Nebulae: a soft wash around wherever each group's stars actually are,
+      // so dragging stars out of a group visibly stretches it.
+      const groups = {}
+      for (const node of nodes) {
+        const g = groups[node.clusterKey] ??= { x: 0, y: 0, n: 0, spread: 0, nodes: [] }
+        g.x += node.x
+        g.y += node.y
+        g.n += 1
+        g.nodes.push(node)
+      }
+      for (const [key, g] of Object.entries(groups)) {
+        g.x /= g.n
+        g.y /= g.n
+        for (const node of g.nodes) g.spread = Math.max(g.spread, Math.hypot(node.x - g.x, node.y - g.y))
+        const radius = g.spread + 70
+        const wash = ctx.createRadialGradient(g.x, g.y, 0, g.x, g.y, radius)
+        wash.addColorStop(0, `${CATEGORY_COLORS[key]}1c`)
+        wash.addColorStop(0.55, `${CATEGORY_COLORS[key]}08`)
         wash.addColorStop(1, 'rgba(0, 0, 0, 0)')
         ctx.fillStyle = wash
         ctx.beginPath()
-        ctx.arc(cx, cy, radius, 0, Math.PI * 2)
+        ctx.arc(g.x, g.y, radius, 0, Math.PI * 2)
         ctx.fill()
       }
 
-      // Links between models in the same cluster, with a pulse travelling along
-      // them — the only thing on screen suggesting these are live endpoints.
+      // Links between near neighbours in a group, with a pulse running along them.
       for (let i = 0; i < nodes.length; i++) {
         for (let j = i + 1; j < nodes.length; j++) {
           const a = nodes[i]
           const b = nodes[j]
           if (a.clusterKey !== b.clusterKey) continue
           const distance = Math.hypot(a.x - b.x, a.y - b.y)
-          if (distance >= 145) continue
-
-          const strength = 1 - distance / 145
-          const low = Math.floor(0.12 * strength * 255).toString(16).padStart(2, '0')
-          const peak = Math.floor(0.85 * strength * 255).toString(16).padStart(2, '0')
-
+          if (distance >= 150) continue
+          const strength = (1 - distance / 150) * Math.min(a.dim, b.dim)
+          const low = hex(0.14 * strength)
+          const peak = hex(0.7 * strength)
           const gradient = ctx.createLinearGradient(a.x, a.y, b.x, b.y)
-          const position = ((t * 0.4 + a.phase) % 1 + 1) % 1
+          const position = ((t * 0.35 + a.phase) % 1 + 1) % 1
           gradient.addColorStop(0, a.color + low)
-          gradient.addColorStop(Math.max(0, position - 0.12), a.color + low)
+          gradient.addColorStop(Math.max(0, position - 0.1), a.color + low)
           gradient.addColorStop(position, a.color + peak)
-          gradient.addColorStop(Math.min(1, position + 0.12), a.color + low)
+          gradient.addColorStop(Math.min(1, position + 0.1), a.color + low)
           gradient.addColorStop(1, a.color + low)
-
           ctx.strokeStyle = gradient
-          ctx.lineWidth = 0.75 / camera.zoom
+          ctx.lineWidth = px
           ctx.beginPath()
           ctx.moveTo(a.x, a.y)
           ctx.lineTo(b.x, b.y)
@@ -267,70 +551,141 @@ export function Constellation({ models, setView, selectedModelId, setSelectedMod
         }
       }
 
-      for (const node of nodes) {
-        const cx = node.cluster.x * W
-        const cy = node.cluster.y * H
-
-        if (!reducedMotion) {
-          node.x += node.vx
-          node.y += node.vy
-
-          // Gentle attraction keeps a cluster together without freezing it.
-          const dx = cx - node.x
-          const dy = cy - node.y
-          const distance = Math.hypot(dx, dy) || 1
-          if (distance > 70) {
-            node.vx += (dx / distance) * 0.035
-            node.vy += (dy / distance) * 0.035
-          }
-          node.vx *= 0.97
-          node.vy *= 0.97
-
-          if (node.x < 10) node.vx += 0.15
-          if (node.x > W - 10) node.vx -= 0.15
-          if (node.y < 10) node.vy += 0.15
-          if (node.y > H - 10) node.vy -= 0.15
-
-          node.trail.push({ x: node.x, y: node.y })
-          if (node.trail.length > 9) node.trail.shift()
-        }
-
-        const isHovered = hoveredNode?.model.id === node.model.id
-        const isSelected = selectedModelId === node.model.id
-        const pulse = reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(t * 1.5 + node.phase)
-        const radius = isHovered ? node.radius * 1.55 : node.radius * (0.9 + 0.12 * pulse)
-        const opacity = isHovered ? 1 : 0.45 + 0.45 * pulse
-
-        node.trail.forEach((point, index) => {
-          const trailAlpha = (index / node.trail.length) * 0.13 * opacity
+      // Family lines: the inspected star's lab, across every group.
+      if (inspected) {
+        const lab = inspected.model.id.split('/')[0]
+        ctx.setLineDash([4 * px, 5 * px])
+        ctx.lineDashOffset = -t * 30 * px
+        ctx.lineWidth = px
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)'
+        for (const node of nodes) {
+          if (node === inspected || node.model.id.split('/')[0] !== lab) continue
           ctx.beginPath()
-          ctx.arc(point.x, point.y, radius * (0.3 + 0.7 * (index / node.trail.length)), 0, Math.PI * 2)
-          ctx.fillStyle = node.color + Math.floor(trailAlpha * 255).toString(16).padStart(2, '0')
-          ctx.fill()
-        })
+          ctx.moveTo(inspected.x, inspected.y)
+          ctx.lineTo(node.x, node.y)
+          ctx.stroke()
+        }
+        ctx.setLineDash([])
+      }
 
+      // Stars.
+      for (const node of nodes) {
+        const isInspected = inspected?.model.id === node.model.id
+        const isSelected = selectedModelId === node.model.id
+        const pulse = reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(t * 1.6 + node.phase)
+        const grow = isInspected ? 1.25 : 1
+        const r = node.r * grow
+        const a = node.dim
+
+        const glowR = r * 2.6
+        const glow = ctx.createRadialGradient(node.x, node.y, r * 0.4, node.x, node.y, glowR)
+        glow.addColorStop(0, node.color + hex((0.22 + 0.1 * pulse) * a))
+        glow.addColorStop(1, node.color + '00')
+        ctx.fillStyle = glow
         ctx.beginPath()
-        ctx.arc(node.x, node.y, radius, 0, Math.PI * 2)
-        ctx.fillStyle = node.color + Math.floor(opacity * 255).toString(16).padStart(2, '0')
+        ctx.arc(node.x, node.y, glowR, 0, Math.PI * 2)
         ctx.fill()
 
-        if (isHovered || isSelected) {
+        ctx.beginPath()
+        ctx.arc(node.x, node.y, r, 0, Math.PI * 2)
+        if (!node.sized) {
+          // Size unknown: an outline only.
+          ctx.fillStyle = node.color + hex(0.16 * a)
+          ctx.fill()
+          ctx.strokeStyle = node.color + hex(0.85 * a)
+          ctx.lineWidth = 1.4 * px
+          ctx.stroke()
+        } else if (node.core) {
+          // Mixture of experts: the whole model as a halo, the active part as a core.
+          ctx.fillStyle = node.color + hex(0.2 * a)
+          ctx.fill()
+          ctx.strokeStyle = node.color + hex(0.55 * a)
+          ctx.lineWidth = px
+          ctx.stroke()
+          ctx.fillStyle = node.color + hex(0.95 * a)
           ctx.beginPath()
-          ctx.arc(node.x, node.y, radius + 5, 0, Math.PI * 2)
-          ctx.strokeStyle = node.color + (isHovered ? '95' : '55')
-          ctx.lineWidth = 1.25 / camera.zoom
+          ctx.arc(node.x, node.y, node.core * grow, 0, Math.PI * 2)
+          ctx.fill()
+        } else {
+          ctx.fillStyle = node.color + hex(0.92 * a)
+          ctx.fill()
+        }
+
+        // A white-hot centre reads as a star rather than a dot.
+        ctx.fillStyle = `rgba(255, 255, 255, ${0.55 * a})`
+        ctx.beginPath()
+        ctx.arc(node.x, node.y, Math.max(1.2 * px, (node.core ?? r) * 0.28), 0, Math.PI * 2)
+        ctx.fill()
+
+        if (isInspected || isSelected) {
+          ctx.beginPath()
+          ctx.arc(node.x, node.y, r + 6 * px, 0, Math.PI * 2)
+          ctx.strokeStyle = node.color + (isInspected ? 'cc' : '77')
+          ctx.lineWidth = 1.5 * px
           ctx.stroke()
         }
 
-        // Labelling every star at once is illegible; label only what is under
-        // the pointer, or what the user already picked.
-        if (isHovered || isSelected) {
-          ctx.font = '500 8.5px "JetBrains Mono", monospace'
-          ctx.fillStyle = '#ffffff'
-          ctx.textAlign = 'left'
-          ctx.fillText(node.model.id.split('/').pop(), node.x + radius + 7, node.y + 3)
+        if (node.pinned) {
+          // A small tick marks a star placed by hand.
+          ctx.strokeStyle = `rgba(255, 255, 255, ${0.5 * a})`
+          ctx.lineWidth = px
+          ctx.beginPath()
+          ctx.moveTo(node.x + r * 0.75, node.y - r * 0.75)
+          ctx.lineTo(node.x + r * 0.75 + 5 * px, node.y - r * 0.75 - 5 * px)
+          ctx.stroke()
         }
       }
+
+      // Labels: the inspected star first, then the brightest and biggest,
+      // skipping any that would overlap one already placed.
+      const fontPx = 10.5
+      ctx.font = `500 ${fontPx * px}px "JetBrains Mono", monospace`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'top'
+      const placed = []
+
+      // Group titles above each group, with how many models it holds. Placed
+      // first so star labels make way for them.
+      ctx.font = `600 ${10.5 * px}px "JetBrains Mono", monospace`
+      for (const [key, g] of Object.entries(groups)) {
+        const top = Math.min(...g.nodes.map((n) => n.y - n.r))
+        const title = `${CLUSTERS[key].name.toUpperCase()}  ${g.n}`
+        const w = ctx.measureText(title).width
+        const y = top - 30 * px
+        placed.push({ x: g.x - w / 2 - 4 * px, y, w: w + 8 * px, h: 15 * px })
+        ctx.fillStyle = CATEGORY_COLORS[key] + 'b8'
+        ctx.fillText(title, g.x, y + 2 * px)
+      }
+
+      ctx.font = `500 ${fontPx * px}px "JetBrains Mono", monospace`
+      const order = [...nodes].sort((p, n) => {
+        if (p === inspected) return -1
+        if (n === inspected) return 1
+        return (n.dim - p.dim) || (n.r - p.r)
+      })
+      for (const node of order) {
+        const isInspected = node === inspected
+        if (!isInspected && (camera.zoom < 0.42 || node.dim < 0.5)) continue
+        const label = shortName(node.model.id)
+        const w = ctx.measureText(label).width
+        const h = (fontPx + 4) * px
+        const clashes = (box) => placed.some((b) => box.x < b.x + b.w && box.x + box.w > b.x && box.y < b.y + b.h && box.y + box.h > b.y)
+          || nodes.some((o) => o !== node
+            && o.x + o.r > box.x && o.x - o.r < box.x + box.w
+            && o.y + o.r > box.y && o.y - o.r < box.y + box.h)
+        // Under the star if there is room, otherwise above it.
+        const below = { x: node.x - w / 2 - 3 * px, y: node.y + node.r + 5 * px, w: w + 6 * px, h }
+        const above = { ...below, y: node.y - node.r - 5 * px - h }
+        let box = below
+        if (clashes(below)) {
+          if (!clashes(above)) box = above
+          else if (!isInspected) continue
+        }
+        placed.push(box)
+        ctx.fillStyle = isInspected ? '#ffffff' : `rgba(226, 224, 255, ${0.7 * node.dim})`
+        ctx.fillText(label, node.x, box.y + 2 * px)
+      }
+      ctx.textBaseline = 'alphabetic'
 
       // Iterate backwards so removing a spent particle cannot skip the next one.
       for (let i = particlesRef.current.length - 1; i >= 0; i--) {
@@ -342,58 +697,48 @@ export function Constellation({ models, setView, selectedModelId, setSelectedMod
           particlesRef.current.splice(i, 1)
           continue
         }
-        ctx.fillStyle = p.color + Math.floor(p.alpha * 255).toString(16).padStart(2, '0')
+        ctx.fillStyle = p.color + hex(p.alpha)
         ctx.beginPath()
         ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2)
         ctx.fill()
       }
 
-      for (const [key, cluster] of Object.entries(CLUSTERS)) {
-        if (!nodes.some((n) => n.clusterKey === key)) continue
-        ctx.font = '600 9.5px "JetBrains Mono", monospace'
-        ctx.fillStyle = CATEGORY_COLORS[key] + '55'
-        ctx.textAlign = 'center'
-        ctx.fillText(cluster.name.toUpperCase(), cluster.x * W, cluster.y * H - 54)
-      }
 
       ctx.restore()
 
       // Minimap, in screen space so it stays put while the map moves under it.
-      const mmW = 150
-      const mmH = 100
-      const mmX = W - mmW - 24
-      const mmY = H - mmH - 24
-
-      ctx.fillStyle = 'rgba(3, 3, 9, 0.75)'
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)'
-      ctx.lineWidth = 1
-      ctx.beginPath()
-      ctx.rect(mmX, mmY, mmW, mmH)
-      ctx.fill()
-      ctx.stroke()
-
-      for (const node of nodes) {
-        const mx = mmX + (node.x / W) * mmW
-        const my = mmY + (node.y / H) * mmH
-        if (mx < mmX || mx > mmX + mmW || my < mmY || my > mmY + mmH) continue
-        ctx.fillStyle = node.color + 'cc'
+      if (W > 560) {
+        const mmW = 140
+        const mmH = mmW * (world.h / world.w)
+        const mmX = W - mmW - 20
+        const mmY = H - mmH - 20
+        ctx.fillStyle = 'rgba(3, 3, 9, 0.7)'
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)'
+        ctx.lineWidth = 1
         ctx.beginPath()
-        ctx.arc(mx, my, 1.8, 0, Math.PI * 2)
+        ctx.rect(mmX, mmY, mmW, mmH)
         ctx.fill()
+        ctx.stroke()
+        for (const node of nodes) {
+          const mx = mmX + (node.x / world.w) * mmW
+          const my = mmY + (node.y / world.h) * mmH
+          if (mx < mmX || mx > mmX + mmW || my < mmY || my > mmY + mmH) continue
+          ctx.fillStyle = node.color + 'cc'
+          ctx.beginPath()
+          ctx.arc(mx, my, 1.6, 0, Math.PI * 2)
+          ctx.fill()
+        }
+        const viewW = W / camera.zoom
+        const viewH = H / camera.zoom
+        const x0 = Math.max(mmX, mmX + ((camera.x - viewW / 2) / world.w) * mmW)
+        const y0 = Math.max(mmY, mmY + ((camera.y - viewH / 2) / world.h) * mmH)
+        const x1 = Math.min(mmX + mmW, mmX + ((camera.x + viewW / 2) / world.w) * mmW)
+        const y1 = Math.min(mmY + mmH, mmY + ((camera.y + viewH / 2) / world.h) * mmH)
+        if (x1 > x0 && y1 > y0) {
+          ctx.strokeStyle = 'rgba(167, 139, 250, 0.8)'
+          ctx.strokeRect(x0, y0, x1 - x0, y1 - y0)
+        }
       }
-
-      const viewW = W / camera.zoom
-      const viewH = H / camera.zoom
-      const boxX = Math.max(mmX, mmX + ((camera.x - viewW / 2) / W) * mmW)
-      const boxY = Math.max(mmY, mmY + ((camera.y - viewH / 2) / H) * mmH)
-      ctx.strokeStyle = '#a78bfa'
-      ctx.lineWidth = 1.2
-      ctx.strokeRect(
-        boxX,
-        boxY,
-        Math.min(mmW - (boxX - mmX), (viewW / W) * mmW),
-        Math.min(mmH - (boxY - mmY), (viewH / H) * mmH),
-      )
 
       frame = requestAnimationFrame(draw)
     }
@@ -405,111 +750,126 @@ export function Constellation({ models, setView, selectedModelId, setSelectedMod
     }
   }, [models, reducedMotion, selectedModelId])
 
+  /** Zooms about a screen point, keeping what is under it in place. */
+  const zoomAt = useCallback((next, screenX, screenY) => {
+    const camera = cameraRef.current
+    const { width, height } = sizeRef.current
+    const clamped = Math.max(ZOOM_MIN * camera.fit, Math.min(ZOOM_MAX * camera.fit, next))
+    const sx = screenX ?? width / 2
+    const sy = screenY ?? height / 2
+    const worldX = camera.targetX + (sx - width / 2) / camera.targetZoom
+    const worldY = camera.targetY + (sy - height / 2) / camera.targetZoom
+    camera.targetZoom = clamped
+    camera.targetX = worldX - (sx - width / 2) / clamped
+    camera.targetY = worldY - (sy - height / 2) / clamped
+    setZoom(clamped / camera.fit)
+  }, [])
+
   // Zoom needs a native listener: React registers `wheel` passively, so
   // `preventDefault` inside onWheel is ignored and the page scrolls instead.
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
-
     const handleWheel = (e) => {
       e.preventDefault()
       if (warpingRef.current) return
       const point = toWorld(e.clientX, e.clientY)
       if (!point) return
-
       const camera = cameraRef.current
-      const next = Math.max(ZOOM_MIN, Math.min(
-        ZOOM_MAX,
-        e.deltaY < 0 ? camera.targetZoom * ZOOM_STEP : camera.targetZoom / ZOOM_STEP,
-      ))
-
-      // Keep whatever is under the cursor pinned there as the scale changes.
-      camera.targetZoom = next
-      camera.targetX = point.worldX - (point.screenX - point.rect.width / 2) / next
-      camera.targetY = point.worldY - (point.screenY - point.rect.height / 2) / next
-      setZoom(next)
+      zoomAt(e.deltaY < 0 ? camera.targetZoom * ZOOM_STEP : camera.targetZoom / ZOOM_STEP, point.screenX, point.screenY)
     }
-
     canvas.addEventListener('wheel', handleWheel, { passive: false })
     return () => canvas.removeEventListener('wheel', handleWheel)
-  }, [toWorld])
+  }, [toWorld, zoomAt])
 
   // ── Pointer interaction (mouse, pen and touch share one path) ────────────
   const handlePointerDown = (e) => {
     if (warpingRef.current) return
     e.currentTarget.setPointerCapture?.(e.pointerId)
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+
+    // A second finger turns the gesture into a pinch.
+    if (pointersRef.current.size === 2) {
+      const [a, b] = [...pointersRef.current.values()]
+      pinchRef.current = { distance: Math.hypot(a.x - b.x, a.y - b.y) || 1, zoom: cameraRef.current.targetZoom }
+      dragRef.current = { ...dragRef.current, mode: null, moved: true }
+      return
+    }
+
+    const point = toWorld(e.clientX, e.clientY)
+    const under = point ? hitTest(point.worldX, point.worldY, e.pointerType === 'touch' ? 14 : 6) : null
     hoverAtPressRef.current = hoveredRef.current
     dragRef.current = {
-      active: true,
+      mode: under ? 'star' : 'pan',
+      node: under,
       pointerX: e.clientX,
       pointerY: e.clientY,
-      cameraX: cameraRef.current.x,
-      cameraY: cameraRef.current.y,
+      cameraX: cameraRef.current.targetX,
+      cameraY: cameraRef.current.targetY,
+      offsetX: under && point ? under.x - point.worldX : 0,
+      offsetY: under && point ? under.y - point.worldY : 0,
       moved: false,
     }
-    setIsPanning(true)
+    if (under && e.pointerType !== 'touch') inspect(under)
+    setIsPanning(!under)
   }
 
   const handlePointerMove = (e) => {
+    if (pointersRef.current.has(e.pointerId)) pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+
+    if (pinchRef.current && pointersRef.current.size === 2) {
+      const [a, b] = [...pointersRef.current.values()]
+      const rect = canvasRef.current.getBoundingClientRect()
+      const scale = Math.hypot(a.x - b.x, a.y - b.y) / pinchRef.current.distance
+      zoomAt(pinchRef.current.zoom * scale, (a.x + b.x) / 2 - rect.left, (a.y + b.y) / 2 - rect.top)
+      return
+    }
+
     const point = toWorld(e.clientX, e.clientY)
     if (!point) return
     const drag = dragRef.current
     const camera = cameraRef.current
 
-    if (drag.active) {
+    if (drag.mode) {
       const dx = e.clientX - drag.pointerX
       const dy = e.clientY - drag.pointerY
-      // A few pixels of travel is a click, not a pan — otherwise a slightly
+      // A few pixels of travel is a click, not a drag — otherwise a slightly
       // shaky tap would never open anything.
       if (Math.hypot(dx, dy) > 4) drag.moved = true
-      camera.targetX = drag.cameraX - dx / camera.zoom
-      camera.targetY = drag.cameraY - dy / camera.zoom
+      if (drag.mode === 'pan') {
+        camera.targetX = drag.cameraX - dx / camera.zoom
+        camera.targetY = drag.cameraY - dy / camera.zoom
+      } else if (drag.moved && drag.node) {
+        if (hoveredRef.current !== drag.node) inspect(drag.node, false)
+        drag.node.x = point.worldX + drag.offsetX
+        drag.node.y = point.worldY + drag.offsetY
+        drag.node.vx = 0
+        drag.node.vy = 0
+      }
       return
     }
 
-    // Topmost node wins, so overlapping stars pick the one drawn last.
-    let found = null
-    const nodes = nodesRef.current
-    for (let i = nodes.length - 1; i >= 0; i--) {
-      const node = nodes[i]
-      const hitRadius = Math.max(node.radius + 6, 12)
-      if ((node.x - point.worldX) ** 2 + (node.y - point.worldY) ** 2 <= hitRadius ** 2) {
-        found = node
-        break
-      }
-    }
-
-    if (found?.model.id !== hoveredRef.current?.model.id) {
-      hoveredRef.current = found
-      setHovered(found)
-      if (found && !reducedMotion) {
-        for (let k = 0; k < 15; k++) {
-          particlesRef.current.push({
-            x: found.x,
-            y: found.y,
-            vx: (Math.random() - 0.5) * 2.5,
-            vy: (Math.random() - 0.5) * 2.5,
-            size: Math.random() * 2 + 1,
-            color: found.color,
-            alpha: 1,
-            decay: 0.02 + Math.random() * 0.03,
-          })
-        }
-      }
-    }
+    if (e.pointerType === 'touch') return
+    inspect(hitTest(point.worldX, point.worldY))
   }
 
-  const handlePointerUp = (e) => {
+  const endPointer = (e) => {
     e.currentTarget.releasePointerCapture?.(e.pointerId)
-    dragRef.current.active = false
+    pointersRef.current.delete(e.pointerId)
+    if (pointersRef.current.size < 2) pinchRef.current = null
+    const drag = dragRef.current
+    if (drag.mode === 'star' && drag.moved && drag.node) {
+      drag.node.pinned = true
+      writePins(nodesRef.current)
+      setHasPins(true)
+    }
+    drag.mode = null
     setIsPanning(false)
   }
 
-  const handlePointerLeave = () => {
-    dragRef.current.active = false
-    setIsPanning(false)
-    hoveredRef.current = null
-    setHovered(null)
+  const handlePointerLeave = (e) => {
+    if (dragRef.current.mode || e.pointerType === 'touch') return
+    inspect(null)
   }
 
   /** Flies the camera into a model, then opens its workspace. */
@@ -527,10 +887,11 @@ export function Constellation({ models, setView, selectedModelId, setSelectedMod
       return
     }
 
-    cameraRef.current.targetX = node.x
-    cameraRef.current.targetY = node.y
-    cameraRef.current.targetZoom = 3.5
-    setZoom(3.5)
+    const camera = cameraRef.current
+    camera.targetX = node.x
+    camera.targetY = node.y
+    camera.targetZoom = camera.fit * 4
+    setZoom(4)
 
     const warp = setTimeout(() => {
       setFadeOut(true)
@@ -543,33 +904,93 @@ export function Constellation({ models, setView, selectedModelId, setSelectedMod
   // Cancel pending transitions if the view unmounts mid-warp.
   useEffect(() => () => timersRef.current.forEach(clearTimeout), [])
 
-  const handleClick = () => {
-    // A pan that ended over a star should not also open it.
+  const handleClick = (e) => {
+    // A pan or a carried star should not also open anything.
     if (dragRef.current.moved) return
-    const node = hoveredRef.current
-    if (!node) return
+    const point = toWorld(e.clientX, e.clientY)
+    const node = point ? hitTest(point.worldX, point.worldY, isMobile ? 14 : 6) : null
+    if (!node) {
+      if (isMobile) inspect(null)
+      return
+    }
     // Touch has no hover state, so the first tap only inspects.
-    if (isMobile && hoverAtPressRef.current?.model.id !== node.model.id) return
+    if (isMobile && hoverAtPressRef.current?.model.id !== node.model.id) {
+      inspect(node)
+      return
+    }
     openModel(node)
   }
 
-  const applyZoom = (next) => {
-    const clamped = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, next))
-    cameraRef.current.targetZoom = clamped
-    setZoom(clamped)
+  /** Arrow keys step through the stars; Enter opens; Escape lets go. */
+  const handleKeyDown = (e) => {
+    if (e.key === '+' || e.key === '=') { zoomAt(cameraRef.current.targetZoom * 1.25); return }
+    if (e.key === '-') { zoomAt(cameraRef.current.targetZoom / 1.25); return }
+    if (e.key === 'Escape') { inspect(null); return }
+    if (e.key === 'Enter' && hoveredRef.current) { e.preventDefault(); openModel(hoveredRef.current); return }
+
+    const forward = e.key === 'ArrowRight' || e.key === 'ArrowDown'
+    const back = e.key === 'ArrowLeft' || e.key === 'ArrowUp'
+    if (!forward && !back) return
+    const ordered = nodesRef.current
+      .filter((n) => matches(n.model, filterRef.current))
+      .sort((a, b) => (a.home.y - b.home.y) || (a.home.x - b.home.x) || (a.x - b.x))
+    if (ordered.length === 0) return
+    e.preventDefault()
+    const index = ordered.indexOf(hoveredRef.current)
+    const next = forward ? ordered[(index + 1) % ordered.length] : ordered[(index - 1 + ordered.length) % ordered.length]
+    inspect(next)
+    const camera = cameraRef.current
+    camera.targetX += (next.x - camera.targetX) * 0.5
+    camera.targetY += (next.y - camera.targetY) * 0.5
   }
 
-  const resetCamera = () => {
+  /** Frames whatever the search matches. */
+  const frameMatches = useCallback(() => {
+    const hits = nodesRef.current.filter((n) => matches(n.model, filterRef.current))
+    if (hits.length === 0) return
+    const xs = hits.map((n) => n.x)
+    const ys = hits.map((n) => n.y)
+    const camera = cameraRef.current
     const { width, height } = sizeRef.current
-    cameraRef.current.targetX = width / 2
-    cameraRef.current.targetY = height / 2
-    applyZoom(0.95)
+    const spanX = Math.max(...xs) - Math.min(...xs) + 240
+    const spanY = Math.max(...ys) - Math.min(...ys) + 200
+    camera.targetX = (Math.max(...xs) + Math.min(...xs)) / 2
+    camera.targetY = (Math.max(...ys) + Math.min(...ys)) / 2
+    const next = Math.max(camera.fit, Math.min(camera.fit * 3, Math.min(width / spanX, height / spanY)))
+    camera.targetZoom = next
+    setZoom(next / camera.fit)
+    if (hits.length === 1) inspect(hits[0])
+  }, [inspect])
+
+  const resetView = () => {
+    const camera = cameraRef.current
+    camera.targetX = world.w / 2
+    camera.targetY = world.h / 2
+    camera.targetZoom = camera.fit
+    setZoom(1)
+  }
+
+  const releaseStars = () => {
+    unpinAll(nodesRef.current)
+    writePins(nodesRef.current)
+    setHasPins(false)
+  }
+
+  let card = null
+  if (hovered) {
+    const caps = []
+    if (hovered.model.supports_thinking) caps.push('thinks')
+    if (hovered.model.supports_tools) caps.push('tools')
+    if (hovered.model.model_type === 'vlm') caps.push('images')
+    const verb = isMobile ? 'Tap again' : 'Click'
+    let cta = `${verb} to open ${hovered.cluster.workspace} →`
+    if (keyless && hovered.cluster.view === 'embeddings') cta = `${verb} to open ${hovered.cluster.workspace}, which runs in your browser →`
+    else if (keyless) cta = `${verb} to open ${hovered.cluster.workspace} · needs a key to run →`
+    card = { caps, cta }
   }
 
   return (
-    <div ref={wrapperRef} style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden', background: 'var(--bg-void)' }}>
-      <div className="dot-grid" style={{ opacity: 0.05 }} />
-
+    <div ref={wrapperRef} className="constellation" style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden', background: 'var(--bg-void)' }}>
       <div
         aria-hidden="true"
         style={{
@@ -581,12 +1002,18 @@ export function Constellation({ models, setView, selectedModelId, setSelectedMod
 
       <canvas
         ref={canvasRef}
+        tabIndex={0}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
+        onPointerUp={endPointer}
+        onPointerCancel={endPointer}
         onPointerLeave={handlePointerLeave}
         onClick={handleClick}
-        aria-label={`Map of ${models.length} models. Use the model list in each workspace as an alternative.`}
+        onKeyDown={handleKeyDown}
+        role="application"
+        aria-roledescription="map"
+        aria-label={`Map of ${models.length} models. Arrow keys move between models, Enter opens one.`}
+        className="constellation-canvas"
         style={{
           position: 'absolute', inset: 0, width: '100%', height: '100%',
           touchAction: 'none', // Own the gesture; otherwise the browser scrolls.
@@ -594,7 +1021,11 @@ export function Constellation({ models, setView, selectedModelId, setSelectedMod
         }}
       />
 
-      {hovered && (
+      <div className="sr-only" aria-live="polite">
+        {hovered ? `${shortName(hovered.model.id)}, ${hovered.cluster.name}, ${describeSize(hovered.model)}` : ''}
+      </div>
+
+      {hovered && card && (
         <div
           className={`glass-card constellation-card${isMobile ? ' constellation-card-mobile' : ''}`}
           style={{ borderColor: `${hovered.color}60`, opacity: fadeOut ? 0 : 1 }}
@@ -609,25 +1040,55 @@ export function Constellation({ models, setView, selectedModelId, setSelectedMod
             <span className="constellation-ctx">{hovered.model.contextWindow} context</span>
           </div>
 
-          <div className="constellation-title">{hovered.model.id.split('/').pop()}</div>
-          <div className="constellation-provider">by {hovered.model.providerName}</div>
-          <p className="constellation-desc">{describeModel(hovered.model)}</p>
-          <div className="constellation-cta" style={{ color: hovered.color }}>
-            {isMobile ? 'Tap' : 'Click'} to open {hovered.cluster.workspace} →
+          <div className="constellation-title">{shortName(hovered.model.id)}</div>
+          <div className="constellation-provider">by {hovered.model.id.split('/')[0]}</div>
+          <div className="constellation-size">
+            <span
+              className="constellation-size-mark"
+              style={{ borderColor: hovered.color, background: hovered.sized ? `${hovered.color}${hovered.core ? '33' : 'cc'}` : 'transparent' }}
+            >
+              {hovered.core && <span style={{ background: hovered.color }} />}
+            </span>
+            {describeSize(hovered.model)}
           </div>
+          {card.caps.length > 0 && (
+            <div className="constellation-caps">
+              {card.caps.map((c) => <span key={c}>{c}</span>)}
+            </div>
+          )}
+          <p className="constellation-desc">{describeModel(hovered.model)}</p>
+          <div className="constellation-cta" style={{ color: hovered.color }}>{card.cta}</div>
         </div>
       )}
 
       {/* Map controls */}
       <div className="glass-card constellation-hud">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <div className="constellation-hud-row">
           <span className="field-caption" style={{ color: 'var(--nebula-glow)' }}>Map</span>
           <span className="constellation-zoom">{zoom.toFixed(2)}×</span>
+          <span className="constellation-count">{matchCount} of {models.length}</span>
         </div>
-        <div style={{ display: 'flex', gap: '8px' }}>
-          <button type="button" className="btn hud-btn" onClick={() => applyZoom(zoom * 1.3)} aria-label="Zoom in">+</button>
-          <button type="button" className="btn hud-btn" onClick={() => applyZoom(zoom / 1.3)} aria-label="Zoom out">−</button>
-          <button type="button" className="btn" onClick={resetCamera} style={{ height: '32px', padding: '0 12px', fontSize: '9.5px' }}>Reset</button>
+        <input
+          type="search"
+          className="field-input constellation-find"
+          value={filter}
+          placeholder="Find a model or lab"
+          aria-label="Find a model or lab"
+          onChange={(e) => setFilter(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') frameMatches()
+            if (e.key === 'Escape') { setFilter(''); resetView() }
+          }}
+        />
+        <div className="constellation-hud-row">
+          <button type="button" className="btn hud-btn" onClick={() => zoomAt(cameraRef.current.targetZoom * 1.3)} aria-label="Zoom in">+</button>
+          <button type="button" className="btn hud-btn" onClick={() => zoomAt(cameraRef.current.targetZoom / 1.3)} aria-label="Zoom out">−</button>
+          <button type="button" className="btn hud-text-btn" onClick={resetView}>Reset</button>
+          {hasPins && (
+            <button type="button" className="btn hud-text-btn" onClick={releaseStars} title="Let every star you moved drift back to its group">
+              Release
+            </button>
+          )}
           <button
             type="button"
             className={`btn hud-btn${showHelp ? ' btn-primary' : ''}`}
@@ -640,18 +1101,26 @@ export function Constellation({ models, setView, selectedModelId, setSelectedMod
         </div>
       </div>
 
-      {showHelp && (
+      {showHelp ? (
         <div className="glass-card constellation-help">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
             <span className="field-caption" style={{ color: 'var(--nebula-glow)' }}>Getting around</span>
             <button type="button" className="msg-copy" onClick={() => setShowHelp(false)}>Close</button>
           </div>
           <dl className="constellation-keys">
-            <dt>{isMobile ? 'Drag' : 'Drag'}</dt><dd>Move the map</dd>
+            <dt>Drag</dt><dd>Move the map</dd>
             <dt>{isMobile ? 'Pinch' : 'Scroll'}</dt><dd>Zoom in and out</dd>
-            <dt>{isMobile ? 'Tap' : 'Hover'}</dt><dd>Inspect a model</dd>
+            <dt>Drag a star</dt><dd>Put it where you like; it stays</dd>
+            <dt>{isMobile ? 'Tap' : 'Hover'}</dt><dd>Inspect a model and see its lab</dd>
             <dt>{isMobile ? 'Tap again' : 'Click'}</dt><dd>Open its workspace</dd>
+            {!isMobile && <><dt>← →</dt><dd>Step through models; Enter opens</dd></>}
           </dl>
+        </div>
+      ) : (
+        <div className="constellation-legend" style={isMobile && hovered ? { opacity: 0 } : undefined}>
+          <span><i className="lg-solid" />size: parameters</span>
+          <span><i className="lg-moe"><b /></i>core: active (MoE)</span>
+          <span><i className="lg-hollow" />size not published</span>
         </div>
       )}
     </div>

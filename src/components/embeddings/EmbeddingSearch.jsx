@@ -13,12 +13,22 @@ import { ModelSelect } from '../shared/ModelSelect'
 import { useHealth } from '../../hooks/useHealthContext'
 import { explainError } from '../../lib/errors'
 import { PALETTE, CHANNELS, alpha, SIMILARITY_SCALE, similarityColor } from '../../theme'
+import { isExploreKey } from '../../lib/gateway'
+import { LOCAL_EMBED_MODEL, LOCAL_EMBED_PROGRESS } from '../../lib/localEmbed'
 
 /** Embedding models tuned for retrieval, best first. */
 const PREFERRED = ['nv-embedqa', 'nv-embed-v1', 'embed']
 
 /** Distance from the query at which a document with zero similarity sits, in px. */
 const MAX_ORBIT = 240
+
+/**
+ * The cosine score that counts as "the same meaning" for each kind of model.
+ * MiniLM's scores run lower than NVIDIA's retrieval models for the same pair
+ * of sentences, so the map and its colours are stretched to match: a strong
+ * match looks strong with either, and the rings still show the real scores.
+ */
+const SCORE_CEILING = { nvidia: 1, onDevice: 0.6 }
 
 /** Seed corpus, spread across several domains so matches are visibly selective. */
 const SEED_CORPUS = [
@@ -39,11 +49,15 @@ const SEED_CORPUS = [
   'Neural networks approximate functions by composing layers of nonlinear transforms',
 ]
 
+/**
+ * Each shares almost no words with the document it should find, which is the
+ * point: the match is on meaning.
+ */
 const EXAMPLE_QUERIES = [
-  'CUDA core thread parallelism',
-  'Transformer model self-attention layer',
-  'ATP generation in the cell',
-  'General relativity black holes',
+  'How do cells get their energy?',
+  'Why are graphics cards good for AI?',
+  'Learning by trial and error',
+  'Where light cannot escape',
 ]
 
 /**
@@ -92,15 +106,35 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
 
   const { partition, report } = useHealth()
 
+  // Without a key the map runs on a small model in the browser instead.
+  const onDevice = isExploreKey(apiKey)
+  const [download, setDownload] = useState(null)
+
+  useEffect(() => {
+    if (!onDevice) return
+    const onProgress = (e) => setDownload(e.detail)
+    window.addEventListener(LOCAL_EMBED_PROGRESS, onProgress)
+    return () => window.removeEventListener(LOCAL_EMBED_PROGRESS, onProgress)
+  }, [onDevice])
+
+  const ceiling = onDevice ? SCORE_CEILING.onDevice : SCORE_CEILING.nvidia
+  const ceilingRef = useRef(ceiling)
+  useEffect(() => { ceilingRef.current = ceiling }, [ceiling])
+  /** Colour for a score, on this model's scale. */
+  const tone = (score) => similarityColor(score / ceiling)
+
   const embedModels = useMemo(
-    () => models.filter((m) => m.category === 'embedding'),
-    [models],
+    () => (onDevice ? [LOCAL_EMBED_MODEL] : models.filter((m) => m.category === 'embedding')),
+    [models, onDevice],
   )
 
   // Only offer models believed to work. Because the list is derived from
   // live health, a model that starts failing drops out of it and the
   // selection moves to the next healthy one without the user acting.
-  const { usable } = useMemo(() => partition(embedModels), [partition, embedModels])
+  const { usable } = useMemo(
+    () => (onDevice ? { usable: embedModels } : partition(embedModels)),
+    [partition, embedModels, onDevice],
+  )
 
   const { modelId, selectModel } = useModelPicker(usable, {
     selectedModelId,
@@ -168,8 +202,9 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
       return {
         id: doc.id,
         text: doc.text,
-        x: existing?.x ?? 250 + Math.cos(angle) * orbit,
-        y: existing?.y ?? 180 + Math.sin(angle) * orbit,
+        // Placed around the real centre on the first frame (see the loop).
+        x: existing?.x ?? null,
+        y: existing?.y ?? null,
         vx: existing?.vx ?? 0,
         vy: existing?.vy ?? 0,
         baseOrbit: orbit,
@@ -237,7 +272,7 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
         ctx.font = '8.5px "JetBrains Mono", monospace'
         ctx.fillStyle = alpha(CHANNELS.nebulaGlow, 0.4)
         ctx.textAlign = 'left'
-        ctx.fillText(`${(1 - r / MAX_ORBIT).toFixed(2)}`, cx + r - 20, cy - 4)
+        ctx.fillText(`${(ceilingRef.current * (1 - r / MAX_ORBIT)).toFixed(2)}`, cx + r - 20, cy - 4)
       }
 
       // The query sits at the centre; everything is positioned relative to it.
@@ -265,13 +300,33 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
       }
 
       for (const node of nodesRef.current) {
+        if (node.x === null) {
+          node.x = cx + Math.cos(node.baseAngle) * node.baseOrbit
+          node.y = cy + Math.sin(node.baseAngle) * node.baseOrbit
+        }
+      }
+
+      for (const node of nodesRef.current) {
+        // Neighbours nudge each other apart so labels stay readable.
+        if (!reducedMotion) {
+          for (const other of nodesRef.current) {
+            if (other === node) continue
+            const ox = node.x - other.x
+            const oy = node.y - other.y
+            const od = Math.hypot(ox * 0.45, oy) || 0.01
+            if (od < 16) {
+              node.vx += (ox / od) * 0.12
+              node.vy += (oy / od) * 0.25
+            }
+          }
+        }
         const dx = node.x - cx
         const dy = node.y - cy
         const distance = Math.hypot(dx, dy) || 1
 
         // Target distance is the inverse of similarity: closer means more alike.
         const score = Math.max(0, scoresRef.current.get(node.id) ?? 0)
-        const target = searched ? (1 - score) * MAX_ORBIT : node.baseOrbit
+        const target = searched ? (1 - Math.min(1, score / ceilingRef.current)) * MAX_ORBIT : node.baseOrbit
 
         if (!reducedMotion) {
           const force = (target - distance) * 0.08
@@ -294,12 +349,12 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
         }
 
         const isHovered = hovered === node.id
-        const color = searched ? similarityColor(score) : alpha('255, 255, 255', 0.45)
+        const color = searched ? similarityColor(score / ceilingRef.current) : alpha('255, 255, 255', 0.45)
 
         // Only connect documents that actually matched.
-        if (searched && score > 0.3) {
+        if (searched && score / ceilingRef.current > 0.3) {
           ctx.strokeStyle = color + '33'
-          ctx.lineWidth = 0.5 + (score - 0.3) * 2.2
+          ctx.lineWidth = 0.5 + (score / ceilingRef.current - 0.3) * 2.2
           ctx.beginPath()
           ctx.moveTo(cx, cy)
           ctx.lineTo(node.x, node.y)
@@ -337,14 +392,14 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
     return () => cancelAnimationFrame(frame)
   }, [reducedMotion])
 
-  const runSearch = useCallback(async () => {
-    if (!query.trim() || !modelId || isIndexing) return
+  const runSearch = useCallback(async (text = query) => {
+    if (!text.trim() || !modelId || isIndexing) return
     setIsSearching(true)
 
     try {
       const [queryVector] = await embedText(apiKey, {
         model: modelId,
-        input: [query.trim()],
+        input: [text.trim()],
         inputType: 'query',
       })
 
@@ -367,6 +422,16 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
       setIsSearching(false)
     }
   }, [apiKey, modelId, query, corpus, isIndexing])
+
+  // The first time the index is ready, run one example so the map opens
+  // already sorted by meaning rather than waiting for a first query.
+  const autoRanRef = useRef(false)
+  useEffect(() => {
+    if (autoRanRef.current || isIndexing || !modelId || indexed === 0 || hasSearched) return
+    autoRanRef.current = true
+    setQuery(EXAMPLE_QUERIES[0])
+    runSearch(EXAMPLE_QUERIES[0])
+  }, [isIndexing, modelId, indexed, hasSearched, runSearch])
 
   const handlePointerMove = (e) => {
     const canvas = canvasRef.current
@@ -399,7 +464,15 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
         {isIndexing && (
           <span className="working-badge working-badge-pending">
             <span className="status-dot status-dot-pending" />
-            Indexing {indexed}/{corpus.length}
+            {onDevice && indexed === 0 && download && download.loaded < download.total
+              ? `Loading the model ${Math.round(download.loaded / 1e6)}/${Math.round(download.total / 1e6)} MB`
+              : `Indexing ${indexed}/${corpus.length}`}
+          </span>
+        )}
+        {onDevice && !isIndexing && (
+          <span className="working-badge on-device-badge" title="all-MiniLM-L6-v2, running in this browser. Connect an NVIDIA key to use NVIDIA's embedding models.">
+            <span className="status-dot status-dot-active" />
+            Running in your browser
           </span>
         )}
         {!isMobile && (
@@ -428,6 +501,13 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
             between it and every document. On the map, that becomes distance:
             close to the centre means close in meaning.
           </p>
+          {onDevice && (
+            <p>
+              With no key connected, the vectors come from all-MiniLM-L6-v2, a
+              23&nbsp;MB model running in this browser. Connect an NVIDIA key to
+              use NVIDIA&apos;s embedding models instead.
+            </p>
+          )}
         </div>
       )}
 
@@ -468,12 +548,12 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
           {hoveredDoc && (
             <div
               className="glass-card map-hovercard"
-              style={{ borderColor: hasSearched ? similarityColor(hoveredScore) : 'var(--border-subtle)' }}
+              style={{ borderColor: hasSearched ? tone(hoveredScore) : 'var(--border-subtle)' }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span className="field-caption">Document {hoveredDoc.id + 1}</span>
                 {hasSearched && (
-                  <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '10.5px', fontWeight: 700, color: similarityColor(hoveredScore) }}>
+                  <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '10.5px', fontWeight: 700, color: tone(hoveredScore) }}>
                     {(hoveredScore * 100).toFixed(1)}% match
                   </span>
                 )}
@@ -497,7 +577,7 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
             <button
               type="button"
               className={`btn ${query.trim() && !isSearching ? 'btn-primary' : ''}`}
-              onClick={runSearch}
+              onClick={() => runSearch()}
               disabled={!query.trim() || isSearching || isIndexing || !modelId}
               style={{ padding: '0 24px' }}
             >
@@ -508,7 +588,7 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
           <div className="map-examples">
             <span className="field-caption">Try</span>
             {EXAMPLE_QUERIES.map((example) => (
-              <button key={example} type="button" className="chip" onClick={() => setQuery(example)}>
+              <button key={example} type="button" className="chip" onClick={() => { setQuery(example); runSearch(example) }}>
                 {example}
               </button>
             ))}
@@ -567,7 +647,7 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span className="field-caption">Document {doc.id + 1}</span>
                     {scored ? (
-                      <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '10.5px', fontWeight: 700, color: similarityColor(doc.score) }}>
+                      <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '10.5px', fontWeight: 700, color: tone(doc.score) }}>
                         {(doc.score * 100).toFixed(1)}%
                       </span>
                     ) : !doc.embedding && (
@@ -581,7 +661,7 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
                     <div className="doc-score-track">
                       <div
                         className="doc-score-fill"
-                        style={{ width: `${Math.max(0, doc.score * 100)}%`, background: similarityColor(doc.score) }}
+                        style={{ width: `${Math.max(0, Math.min(1, doc.score / ceiling) * 100)}%`, background: tone(doc.score) }}
                       />
                     </div>
                   )}
