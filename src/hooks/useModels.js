@@ -6,6 +6,8 @@
 
 import { useEffect, useState } from 'react'
 import { fetchModels, isAbortError } from '../api/nvidia'
+import { isExploreKey } from '../lib/gateway'
+import snapshot from '../data/catalog-snapshot.json'
 
 /**
  * Sorts a model id into one of the app's six workspaces.
@@ -31,24 +33,28 @@ function categoriseModel(modelId) {
   if (matches(
     'guard', 'safety', 'topic-control', 'content-safety', 'jailbreak',
     'reward', 'parse', 'translate', 'ocr', 'detector', 'moderation',
+    'pii', 'decision', 'decider', 'calibration',
   )) {
     return 'specialist'
   }
 
   if (matches('embed', 'retrieval', 'rerank')) return 'embedding'
 
-  if (matches('thinking', 'deepseek-r', 'reasoning', 'qwq', 'math', 'o1', 'o3')) {
+  // Matched on the model's own name: a lab called "thinkingmachines" does not
+  // make every one of its models a reasoning model.
+  const name = id.split('/').pop()
+  if (['thinking', 'deepseek-r', 'reason', 'qwq', 'math', 'o1', 'o3'].some((n) => name.includes(n))) {
     return 'reasoning'
   }
 
   if (matches(
     'vision', '-vl', 'vl-', 'neva', 'paligemma', 'phi-3-v', 'phi-4-multimodal',
-    'pixtral', 'llava', 'internvl', 'fuyu', 'florence', 'nvclip',
+    'pixtral', 'llava', 'internvl', 'fuyu', 'florence', 'nvclip', 'omni',
   )) {
     return 'vision'
   }
 
-  if (matches('coder', 'codestral', 'starcoder', 'codellama', 'code-', 'code_')) {
+  if (matches('coder', 'codestral', 'starcoder', 'codellama', 'code-', 'code_', 'poolside')) {
     return 'code'
   }
 
@@ -56,7 +62,7 @@ function categoriseModel(modelId) {
     'instruct', 'chat', 'llama', 'mistral', 'mixtral', 'gemma', 'qwen',
     'nemotron', 'phi', 'jamba', 'solar', 'arctic', 'falcon', 'command',
     'granite', 'dbrx', 'baichuan', 'moonshot', 'kimi', 'writer', 'upstage',
-    '01-ai', 'deepseek', 'yi-',
+    '01-ai', 'deepseek', 'yi-', 'minimax', 'glm', 'step-', 'inkling',
   )) {
     return 'chat'
   }
@@ -75,7 +81,14 @@ function categoriseModel(modelId) {
  * @param {string} modelId - Fully-qualified model id.
  * @returns {string} Human-readable window size, e.g. `128K`.
  */
-function estimateContextWindow(modelId) {
+function estimateContextWindow(modelId, reported) {
+  // The gateway reports a window for some models; believe it when it does.
+  if (reported > 0) {
+    return reported >= 1_000_000
+      ? `${+(reported / 1_048_576).toFixed(1)}M`
+      : `${Math.round(reported / 1024)}K`
+  }
+
   const id = modelId.toLowerCase()
 
   const explicit = id.match(/(\d+)k\b/)
@@ -88,6 +101,22 @@ function estimateContextWindow(modelId) {
 }
 
 /**
+ * Reads the parameter count from the id, where the publisher wrote it there:
+ * `8b`, `30b-a3b` (a mixture of experts with 3B active), `e4b` (effective).
+ *
+ * @param {string} modelId - Fully-qualified model id.
+ * @returns {{total: number|null, active: number|null}} Billions of parameters.
+ */
+export function parameterCount(modelId) {
+  const name = modelId.toLowerCase().split('/').pop()
+  const moe = name.match(/(\d+(?:\.\d+)?)b-a(\d+(?:\.\d+)?)b/)
+  if (moe) return { total: +moe[1], active: +moe[2] }
+  const plain = name.match(/(?:^|[-_])e?(\d+(?:\.\d+)?)b(?:[-_]|$)/)
+  if (plain) return { total: +plain[1], active: null }
+  return { total: null, active: null }
+}
+
+/**
  * Turns a raw registry entry into the shape the UI consumes.
  * @param {{id: string}} model - Raw model record from the gateway.
  * @returns {Object} Model with `providerName`, `category` and `contextWindow`.
@@ -97,7 +126,8 @@ function decorate(model) {
     ...model,
     providerName: model.id.split('/')[0].toUpperCase(),
     category: categoriseModel(model.id),
-    contextWindow: estimateContextWindow(model.id),
+    contextWindow: estimateContextWindow(model.id, model.context_window),
+    params: parameterCount(model.id),
   }
 }
 
@@ -106,7 +136,7 @@ function decorate(model) {
  * The version suffix is bumped whenever `decorate` changes shape, so a cached
  * catalog is never read back under a newer set of rules.
  */
-const cacheKeyFor = (apiKey) => `nim_models_v2_${apiKey.slice(0, 10)}`
+const cacheKeyFor = (apiKey) => `nim_models_v3_${apiKey.slice(0, 10)}`
 
 /**
  * Reads a previously cached catalog, if there is one.
@@ -156,8 +186,17 @@ export function useModels(apiKey, isReady) {
       })
       .catch((err) => {
         if (isAbortError(err)) return
+        // Without a key the catalog comes from NVIDIA's public list. If that
+        // is unreachable, show the copy taken when this build was made, and
+        // say so, rather than an empty sky.
+        if (isExploreKey(apiKey)) {
+          setState((prev) => prev.models.length > 0
+            ? { ...prev, isLoading: false }
+            : { models: snapshot.data.map(decorate), isLoading: false, error: null, snapshotDate: snapshot.takenOn })
+          return
+        }
         // Keep whatever was cached on screen; a stale catalog beats a blank one.
-        setState((prev) => ({ ...prev, isLoading: false, error: err.message }))
+        setState((prev) => ({ ...prev, isLoading: false, error: err.message, errorStatus: err.status ?? 0 }))
       })
 
     return () => controller.abort()

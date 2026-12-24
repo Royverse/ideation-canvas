@@ -23,6 +23,20 @@
 export const TRIAL_KEY = 'trial:milkyway'
 
 /**
+ * Stands in for a key when there is none at all. NVIDIA publishes its model
+ * catalog without authentication, so a keyless visitor still gets the real,
+ * live map; anything that would run a model is routed elsewhere or asks for a
+ * key first (see `api/nvidia.js`).
+ */
+export const EXPLORE_KEY = 'explore:milkyway'
+
+/**
+ * @param {string} apiKey - Active key, or a sentinel.
+ * @returns {boolean} True when no key is connected.
+ */
+export const isExploreKey = (apiKey) => !apiKey || apiKey === EXPLORE_KEY
+
+/**
  * @param {string} apiKey - Active key, or the trial sentinel.
  * @returns {boolean} True when the request should use the shared trial key.
  */
@@ -45,6 +59,6 @@ export const gatewayBase = (apiKey) => (isTrialKey(apiKey) ? '/api/trial' : '/ap
  * @returns {Record<string, string>} Header map.
  */
 export const gatewayHeaders = (apiKey) =>
-  isTrialKey(apiKey)
+  isTrialKey(apiKey) || isExploreKey(apiKey)
     ? { 'Content-Type': 'application/json' }
     : { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` }

@@ -9,18 +9,23 @@ Because NIM is OpenAI-compatible, the same client code works unchanged against
 NVIDIA's hosted gateway, a self-hosted NIM container, vLLM, or Ollama. Only the
 proxy target changes.
 
-**No key? Press "Try it now" on the first screen.** The deployment lends you its
-own key through a server-side function, so you can walk the whole app before
-deciding whether to sign up for anything. It is shared and rate limited; connect
-your own key when you want the full catalog and uncapped replies.
+**No key needed to start.** NVIDIA publishes its catalog without
+authentication, so the model map opens straight away on the live list. The
+embedding search also works without a key: it switches to all-MiniLM-L6-v2
+running in your browser (Transformers.js, loaded from a CDN on first use).
+Chat, code, reasoning and vision call NVIDIA and ask for a key when you send
+something. If the deployment has `NVIDIA_TRIAL_API_KEY` set, the connect dialog
+also offers a shared, rate-limited trial key.
 
 ---
 
 ## The six workspaces
 
-**Model map** — a physics-driven view of your entire catalog, clustered by
-capability and sized by context window. Drag to pan, scroll to zoom, click a
-star to open its workspace with that model preselected. Works with touch.
+**Model map** — the whole catalog as stars, grouped by capability and sized by
+parameter count where the name publishes it (a mixture of experts shows its
+active parameters as a bright core). Hover to see a model's lab across groups,
+search to light up a model or lab, drag stars where you want them (they stay),
+and click one to open its workspace. Touch, pinch and arrow keys work too.
 
 **Chat arena** — general conversation, with adjustable instructions,
 temperature, and reply length. Reports real time-to-first-token and an estimated

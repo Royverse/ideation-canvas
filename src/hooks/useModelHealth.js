@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { getRegistry } from '../lib/health/registry'
+import { isExploreKey } from '../lib/gateway'
 import { STATUS, STATUS_META, isUsable } from '../lib/health/probe'
 
 const EMPTY_SNAPSHOT = { records: new Map(), sweep: { running: false, done: 0, total: 0 } }
@@ -23,7 +24,8 @@ const EMPTY_SNAPSHOT = { records: new Map(), sweep: { running: false, done: 0, t
  * @returns {Object} Health state and controls.
  */
 export function useModelHealth(apiKey, models) {
-  const registry = useMemo(() => getRegistry(apiKey), [apiKey])
+  // No key, no sweep: every probe would only come back unauthorised.
+  const registry = useMemo(() => getRegistry(isExploreKey(apiKey) ? null : apiKey), [apiKey])
 
   const snapshot = useSyncExternalStore(
     registry?.subscribe ?? (() => () => {}),
