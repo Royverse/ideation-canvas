@@ -253,6 +253,8 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
 
       const cx = width / 2
       const cy = height / 2
+      // Orbits are drawn for a wide map; on a phone they shrink so every document stays in view
+      const fit = Math.min(1, (width / 2 - 34) / MAX_ORBIT, (height / 2 - 20) / MAX_ORBIT)
       const searched = hasSearchedRef.current
       const hovered = hoveredIdRef.current
 
@@ -267,12 +269,12 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
       for (let r = 60; r <= MAX_ORBIT; r += 60) {
         ctx.strokeStyle = alpha(CHANNELS.nebulaGlow, 0.05)
         ctx.beginPath()
-        ctx.arc(cx, cy, r, 0, Math.PI * 2)
+        ctx.arc(cx, cy, r * fit, 0, Math.PI * 2)
         ctx.stroke()
         ctx.font = '8.5px "JetBrains Mono", monospace'
         ctx.fillStyle = alpha(CHANNELS.nebulaGlow, 0.4)
         ctx.textAlign = 'left'
-        ctx.fillText(`${(ceilingRef.current * (1 - r / MAX_ORBIT)).toFixed(2)}`, cx + r - 20, cy - 4)
+        ctx.fillText(`${(ceilingRef.current * (1 - r / MAX_ORBIT)).toFixed(2)}`, cx + r * fit - 20, cy - 4)
       }
 
       // The query sits at the centre; everything is positioned relative to it.
@@ -301,8 +303,8 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
 
       for (const node of nodesRef.current) {
         if (node.x === null) {
-          node.x = cx + Math.cos(node.baseAngle) * node.baseOrbit
-          node.y = cy + Math.sin(node.baseAngle) * node.baseOrbit
+          node.x = cx + Math.cos(node.baseAngle) * node.baseOrbit * fit
+          node.y = cy + Math.sin(node.baseAngle) * node.baseOrbit * fit
         }
       }
 
@@ -326,7 +328,7 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
 
         // Target distance is the inverse of similarity: closer means more alike.
         const score = Math.max(0, scoresRef.current.get(node.id) ?? 0)
-        const target = searched ? (1 - Math.min(1, score / ceilingRef.current)) * MAX_ORBIT : node.baseOrbit
+        const target = fit * (searched ? (1 - Math.min(1, score / ceilingRef.current)) * MAX_ORBIT : node.baseOrbit)
 
         if (!reducedMotion) {
           const force = (target - distance) * 0.08
@@ -381,7 +383,10 @@ export function EmbeddingSearch({ apiKey, models, selectedModelId, setSelectedMo
         ctx.fillStyle = isHovered ? '#ffffff' : alpha('255, 255, 255', 0.65)
         ctx.textAlign = 'left'
         const label = node.text.length > 16 ? `${node.text.slice(0, 16)}…` : node.text
-        ctx.fillText(label, node.x + radius + 5, node.y + 3)
+        // near the right edge the label goes on the other side of its dot
+        const flip = node.x + radius + 5 + ctx.measureText(label).width > width - 6
+        ctx.textAlign = flip ? 'right' : 'left'
+        ctx.fillText(label, flip ? node.x - radius - 5 : node.x + radius + 5, node.y + 3)
       }
 
       ctx.restore()

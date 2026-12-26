@@ -60,8 +60,8 @@
 
   /* ─── TEXT ─── cool cosmic whites ───────────────────────────────────── */
   --text-primary:   #e9e6ff;
-  --text-secondary: #7c7a9e;
-  --text-dim:       #3d3b5c;
+  --text-secondary: #9a98bd;
+  --text-dim:       #7b799f;
   --text-muted:     #2a2844;
 
   /* ─── BORDERS ─── nebula veils ──────────────────────────────────────── */
@@ -949,15 +949,18 @@ input[type=range]::-webkit-slider-thumb:hover {
   }
 
   /* Embeddings mobile overrides */
+  .embeddings-split { overflow-y: auto !important; }
   .embeddings-map-panel {
     width: 100% !important;
-    height: 300px !important;
+    flex: none !important;
     border-right: none !important;
     border-bottom: 1px solid var(--border-subtle) !important;
   }
+  .embeddings-map-panel > canvas { flex: none !important; height: 340px !important; }
   .embeddings-list-panel {
     width: 100% !important;
-    flex: 1 !important;
+    flex: none !important;
+    overflow: visible !important;
   }
 
   /* Story View mobile overrides */
@@ -2419,3 +2422,13 @@ code, pre, .stat-value, .metric-value, .token-count, .status-bar-item {
 
 .sidebar-status .btn { white-space: nowrap; }
 .constellation-card { background: rgba(var(--bg-panel-rgb), 0.9); }
+
+/* Small screens: the key and the search sit under the map instead of over it, and bars wrap rather than overlap. */
+@media (max-width: 767px) {
+  .map-caption { left: 16px; right: 16px; }
+  .map-legend { position: static; display: flex; flex-wrap: wrap; gap: 4px 14px; border-width: 1px 0 0; border-radius: 0; padding: 10px 16px; }
+  .map-legend-title { flex-basis: 100%; margin-bottom: 2px; }
+  .map-search-bar { padding: 14px 16px 8px; }
+  .map-examples { padding: 0 16px 14px; }
+  .top-bar { flex-wrap: wrap; padding: 10px 14px; row-gap: 8px; }
+}

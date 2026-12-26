@@ -34,7 +34,8 @@ export function ChatArena({ apiKey, models, selectedModelId, setSelectedModelId 
   const [temperature, setTemperature] = useState(0.7)
   const [maxTokens, setMaxTokens] = useState(1024)
   const [systemPrompt, setSystemPrompt] = useState('You are a helpful, precise assistant.')
-  const [showParams, setShowParams] = useState(true)
+  // On a phone the settings would push the chat off the screen, so they start closed there
+  const [showParams, setShowParams] = useState(() => window.innerWidth >= 768)
   const [copiedIndex, setCopiedIndex] = useState(null)
 
   const isMobile = useMediaQuery('(max-width: 767px)')
